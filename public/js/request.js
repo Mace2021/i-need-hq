@@ -256,6 +256,92 @@ $('#trGo').addEventListener('click', () => Track.go());
 $('#trCode').addEventListener('keydown', e => { if (e.key === 'Enter') Track.go(); });
 addEventListener('hashchange', () => { if (location.pathname === '/track' && location.hash.length > 1) { $('#trCode').value = decodeURIComponent(location.hash.slice(1)); history.replaceState(null, '', '/track'); Track.go(); } });
 
+/* ---------------- QR scan: camera fills in the help code ---------------- */
+const QR_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V4a1 1 0 0 1 1-1h3M17 3h3a1 1 0 0 1 1 1v3M21 17v3a1 1 0 0 1-1 1h-3M7 21H4a1 1 0 0 1-1-1v-3"/><rect x="7" y="7" width="4" height="4" rx=".5"/><rect x="13" y="7" width="4" height="4" rx=".5"/><rect x="7" y="13" width="4" height="4" rx=".5"/><path d="M13 13h1.5M17 13v1.5M13 17h4M15.5 15.5v0"/></svg>';
+const Scan = {
+  stream: null, worker: null, timer: 0, busy: false, native: null,
+  supported: () => !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.isSecureContext),
+  msg(t, bad) { const m = $('#scanMsg'); if (m) { m.textContent = t; m.classList.toggle('bad', !!bad); } },
+  async open() {
+    const box = $('#scanBox'); if (!box) return;
+    $('#orgErr').textContent = '';
+    box.hidden = false;
+    box.innerHTML = `<div class="scanview"><video id="scanVid" playsinline muted autoplay></video><div class="scanframe" aria-hidden="true"></div></div>
+      <div class="scanfoot"><span id="scanMsg" role="status">Starting camera…</span><button type="button" class="btn ghost small" id="scanStop">Stop</button></div>
+      <div class="muted small">The camera is only used to read the code. Nothing is recorded or uploaded.</div>`;
+    $('#scanStop').addEventListener('click', () => this.stop(true));
+    $('#orgScan').disabled = true;
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    } catch (e) {
+      this.stop(true);
+      $('#orgErr').textContent = e.name === 'NotAllowedError'
+        ? 'Camera access is blocked. Allow the camera for this site in your browser settings (the 🔒 icon by the address), or type the code.'
+        : 'No camera was found. Please type the 6-character code from the sign.';
+      return;
+    }
+    const v = $('#scanVid'); if (!v) return this.stop();
+    v.srcObject = this.stream; try { await v.play(); } catch {}
+    this.msg('Point your camera at the QR code on the sign');
+    try { if ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats()).includes('qr_code')) this.native = new BarcodeDetector({ formats: ['qr_code'] }); } catch {}
+    if (!this.native) { this.worker = new Worker('/js/qr-worker.js'); this.worker.onmessage = e => { this.busy = false; if (e.data) this.found(e.data); }; }
+    this.cv = document.createElement('canvas'); this.ctx = this.cv.getContext('2d', { willReadFrequently: true });
+    this.timer = setInterval(() => this.tick(), 180);
+  },
+  async tick() {
+    const v = $('#scanVid'); if (!v || this.busy || v.readyState < 2 || !v.videoWidth) return;
+    this.busy = true;
+    try {
+      if (this.native) { const r = await this.native.detect(v); this.busy = false; if (r[0]) this.found(r[0].rawValue); return; }
+      const s = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight)), w = Math.round(v.videoWidth * s), h = Math.round(v.videoHeight * s);
+      this.cv.width = w; this.cv.height = h; this.ctx.drawImage(v, 0, 0, w, h);
+      const img = this.ctx.getImageData(0, 0, w, h);
+      this.worker.postMessage({ data: img.data, width: w, height: h }, [img.data.buffer]);
+    } catch { this.busy = false; }
+  },
+  /** Accepts this site's own QR codes (…/r/<org>?loc=…), links with ?org=CODE, or a bare 6-character code. */
+  parse(text) {
+    text = String(text || '').trim();
+    const bare = text.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (/^[A-Z0-9]{6}$/.test(bare) && text.length <= 8) return { code: bare };
+    let u; try { u = new URL(text); } catch { return null; }
+    if (u.origin !== location.origin) return { foreign: true };
+    const sl = (u.pathname.match(/^\/r\/([\w-]{1,80})$/) || [])[1];
+    const code = (u.searchParams.get('org') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!sl && code.length !== 6) return null;
+    return { slug: sl, code: code.length === 6 ? code : '', loc: u.searchParams.get('loc') || '', cat: u.searchParams.get('cat') || '' };
+  },
+  async found(text) {
+    if (this.handling) return;
+    const r = this.parse(text);
+    if (!r) return this.msg('That isn’t an I Need HQ code. Try the QR on the help sign.', true);
+    if (r.foreign) return this.msg('That QR code goes to another website, so it was ignored.', true);
+    this.handling = true; navigator.vibrate?.(60);
+    this.msg('Code found ✓');
+    try {
+      let sl = r.slug;
+      if (!sl) sl = (await api('public/code/' + r.code)).slug;
+      if (!(await Org.load(sl))) throw new Error('That help sign isn’t active.');
+      if (r.loc) params.set('loc', r.loc.slice(0, 120));
+      if (r.cat) params.set('cat', r.cat);
+      Org.chip();
+      $('#orgCode').value = ORG.code || r.code || '';
+      this.stop();
+      $('#orgErr').textContent = '';
+      const box = $('#scanBox'); box.hidden = false;
+      box.innerHTML = `<div class="scanok">✓ <b>${esc(ORG.name)}</b>${r.loc ? ` · 📍 ${esc(r.loc)}` : ''}</div>`;
+      setTimeout(() => { if (!ORG.active) { closeModal(); show('v-closed'); } else closeModal(); }, 700);
+    } catch (e) { this.handling = false; this.msg(e.message || 'Couldn’t find that organization. Try again.', true); }
+  },
+  stop(clear) {
+    clearInterval(this.timer); this.timer = 0; this.busy = false; this.handling = false;
+    this.stream?.getTracks().forEach(t => t.stop()); this.stream = null;
+    this.worker?.terminate(); this.worker = null; this.native = null;
+    const b = $('#orgScan'); if (b) b.disabled = false;
+    if (clear) { const box = $('#scanBox'); if (box) { box.hidden = true; box.innerHTML = ''; } }
+  },
+};
+
 /* ---------------- organization: from the QR/link, a remembered choice, or a help code ---------------- */
 const Org = {
   async load(sl) {
@@ -273,13 +359,17 @@ const Org = {
   /** Ask for the organization's 6-character help code (printed on its QR posters). */
   pick() {
     return new Promise(done => {
-      modal(`<form id="orgForm" novalidate><div class="mh"><div><h2>Which organization?</h2><div class="muted small" style="margin-top:4px">Enter the 6-character help code from the QR sign in your building, or scan that QR code with your phone camera.</div></div><button type="button" class="x" data-close aria-label="Close">×</button></div>
-        <div class="mb"><label class="f" for="orgCode">Help code</label><input class="in bignum" id="orgCode" maxlength="7" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABC123">
+      modal(`<form id="orgForm" novalidate><div class="mh"><div><h2>Which organization?</h2><div class="muted small" style="margin-top:4px">Type the 6-character help code from the QR sign in your building${Scan.supported() ? ', or tap <b>Scan</b> and point your camera at the sign' : ''}.</div></div><button type="button" class="x" data-close aria-label="Close">×</button></div>
+        <div class="mb"><label class="f" for="orgCode">Help code</label>
+        <div class="coderow"><input class="in bignum" id="orgCode" maxlength="7" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABC123">
+        ${Scan.supported() ? `<button type="button" class="scanbtn" id="orgScan" aria-label="Scan the QR code with your camera" title="Scan the QR code">${QR_ICON}<span>Scan</span></button>` : ''}</div>
+        <div id="scanBox" hidden></div>
         <div class="err" id="orgErr" role="alert"></div></div>
         <div class="mf"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn pri" id="orgGo">Continue</button></div></form>`);
-      const d = $('#dlg'), onClose = () => { d.removeEventListener('close', onClose); done(!!ORG); };
+      const d = $('#dlg'), onClose = () => { Scan.stop(); d.removeEventListener('close', onClose); done(!!ORG); };
       d.addEventListener('close', onClose);
       setTimeout(() => $('#orgCode').focus(), 60);
+      $('#orgScan')?.addEventListener('click', () => Scan.open());
       $('#orgForm').addEventListener('submit', async e => {
         e.preventDefault(); $('#orgErr').textContent = '';
         const code = $('#orgCode').value.toUpperCase().replace(/[^A-Z0-9]/g, '');

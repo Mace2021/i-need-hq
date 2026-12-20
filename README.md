@@ -62,6 +62,7 @@ Requesters never need an account. They track tickets with a private 12-character
 ## How people reach a host
 - **QR code / link:** `/r/<host>?loc=Room 12` opens that host's button with the room filled in, and remembers the host on that phone.
 - **Help code:** on the home page, tapping **I Need** asks once for the host's 6-character code (shown in the Team app and printed on every QR poster).
+- **Scan instead of typing:** the help-code box has a **Scan** button. It opens the camera (after the browser asks permission), reads the QR sign and fills in the code, plus the room and category printed on that sign. QR codes that point to other websites are ignored. Decoding happens on the phone (built-in reader where available, otherwise the bundled open-source jsQR, Apache-2.0, `public/vendor/`); nothing is recorded or uploaded.
 
 ## Operator tools (on the Oracle server)
 - `sudo ihq-email`: set the SMTP account (password typed hidden) and send a test email.

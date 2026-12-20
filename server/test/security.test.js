@@ -208,3 +208,14 @@ test('home page is the requester page; team app is separate', async () => {
   const home = await (await fetch(base + '/')).text(); assert.match(home, /id="bigbtn"/); assert.match(home, /Track/);
   const app2 = await (await fetch(base + '/app')).text(); assert.match(app2, /app\.js/);
 });
+
+test('QR scan support: public org info carries its help code; decoder and worker are served from this site', async () => {
+  const c = client();
+  const o = await c('GET', `/api/public/org/${A.org.slug}`);
+  assert.equal(o.s, 200); assert.match(o.b.code, /^[A-Z0-9]{6}$/);
+  const look = await c('GET', `/api/public/code/${o.b.code}`); assert.equal(look.b.slug, A.org.slug, 'scanned code leads back to the same org');
+  for (const f of ['/vendor/jsQR.min.js', '/js/qr-worker.js']) { const r = await fetch(base + f); assert.equal(r.status, 200, f); assert.match(r.headers.get('content-type'), /javascript/); }
+  const pp = (await fetch(base + '/')).headers.get('permissions-policy');
+  assert.match(pp, /camera=\(self\)/, 'camera only for this site');
+});
+

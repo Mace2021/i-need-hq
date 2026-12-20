@@ -378,7 +378,7 @@ app.get('/api/public/code/:code', S.limit('code', 20, 10 * 60e3), (req, res) => 
 });
 app.get('/api/public/org/:slug', S.limit('org', 120, 60e3), (req, res) => {
   const org = orgBySlug(req.params.slug); if (!org) return fail(res, 404, 'This help page doesn’t exist.');
-  res.json({ id: org.id, name: org.name, slug: org.slug, active: billing.isActive(org),
+  res.json({ id: org.id, name: org.name, slug: org.slug, code: org.code, active: billing.isActive(org),
     categories: org.categories.filter(k => CATEGORIES[k]).map(k => ({ key: k, label: CATEGORIES[k].label, subs: CATEGORIES[k].subs })) });
 });
 
