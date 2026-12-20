@@ -42,7 +42,7 @@ npm start         # → http://localhost:3000
 
 ## Automatic checks
 Every push and pull request runs `.github/workflows/security.yml`:
-- the 12 security & flow tests on Node 20 and 22
+- the 12 security & flow tests on Node 22 and 24
 - `npm audit` (fails on moderate+ vulnerabilities) and npm package-signature verification
 - a scan that blocks committed secrets (`.env`, keys, data files)
 
