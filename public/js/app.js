@@ -174,7 +174,7 @@ const Portal = {
     const o = ME.org, pub = `${location.origin}/r/${o.slug}`, hasTickets = DB.tickets.length > 0, hasTeam = o.seatsUsed > 1;
     const step = (done, t, d) => `<li><span class="n ${done ? 'done' : ''}">${done ? '✓' : '•'}</span><div><b>${t}</b><div class="small muted">${d}</div></div></li>`;
     el.innerHTML = `<div class="card pad" style="margin-bottom:16px"><div class="row" style="justify-content:space-between"><h3>Get started</h3><button class="btn sm ghost" id="gsHide">Hide</button></div>
-      <p class="small muted" style="margin:6px 0 0">Your help code is <span class="helpcode">${esc(o.code)}</span>. People can tap <b>I Need</b> at ${esc(location.host)} and enter it, or scan your QR codes.</p>
+      <p class="small muted" style="margin:6px 0 0">Your help code is <span class="helpcode">${esc(o.code)}</span>. People can tap <b>I Need HQ</b> at ${esc(location.host)} and enter it, or scan your QR codes.</p>
       <ol class="steps" style="list-style:none;padding:0">
         ${step(false, 'Print QR codes for your rooms', '<a href="#qr">Open QR codes</a>. Each one fills in the room automatically.')}
         ${step(hasTeam, 'Invite your team and assign categories', '<a href="#team">Open Team</a>. Tech, Building, Cleaning and so on.')}

@@ -68,6 +68,7 @@ textarea.in{min-height:110px;resize:vertical}
 .hero{display:grid;place-items:center;text-align:center;padding:34px 10px 10px}
 .hero p{max-width:520px;color:var(--ink2);font-size:17px;margin:10px auto 32px}
 .bigbtn{position:relative;width:min(250px,68vw);aspect-ratio:1;border-radius:50%;border:0;background:radial-gradient(circle at 30% 25%,#4b8dff,var(--blue) 55%,#0a3fb0);color:#fff;font-size:34px;font-weight:800;letter-spacing:-.02em;box-shadow:0 20px 50px rgba(5,95,252,.35),inset 0 -8px 20px rgba(0,0,0,.15);transition:transform .15s}
+.bigbtn .hq{color:#cfe0ff}
 .bigbtn small{display:block;font-size:15px;font-weight:600;opacity:.9;margin-top:6px}
 .bigbtn:hover{transform:scale(1.03)}
 .bigbtn::before{content:"";position:absolute;inset:-14px;border-radius:50%;border:2px solid rgba(5,95,252,.3);animation:pulse 2.4s infinite}
@@ -249,6 +250,6 @@ dialog::backdrop{background:rgba(1,28,85,.45)}
 .dict{position:relative}
 .dict textarea{padding-right:64px;min-height:120px}
 .dictbtn{position:absolute;right:10px;bottom:10px;width:46px;height:46px;border-radius:50%;border:none;background:var(--blue);color:#fff;font-size:20px;cursor:pointer;box-shadow:var(--shadow)}
-.dictbtn.live{background:var(--high);animation:pulse 1.2s infinite}
-@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(220,38,38,.5)}70%{box-shadow:0 0 0 12px rgba(220,38,38,0)}100%{box-shadow:0 0 0 0 rgba(220,38,38,0)}}
+.dictbtn.live{background:var(--high);animation:micpulse 1.2s infinite}
+@keyframes micpulse{0%{box-shadow:0 0 0 0 rgba(220,38,38,.5)}70%{box-shadow:0 0 0 12px rgba(220,38,38,0)}100%{box-shadow:0 0 0 0 rgba(220,38,38,0)}}
 #dicts{margin-top:6px}
