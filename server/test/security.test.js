@@ -8,7 +8,7 @@ process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'ihq-test-'));
 process.env.POW_BITS = '8'; process.env.POW_MIN_AGE_MS = '0';
 process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_123';
 process.env.TRIAL_SEATS = '3';
-const { app, store, mailer } = require('../app');
+const { app, store, mailer, drainMail } = require('../app');
 const S = require('../security');
 
 let base, srv;
@@ -33,13 +33,14 @@ async function solved(c, scope) {
   let n = 0; while (S.leadingZeroBits(S.sha256(`${b.challenge}:${n}`)) < b.bits) n++;
   return { challenge: b.challenge, nonce: String(n) };
 }
-const lastLink = (email, kind) => [...mailer.sent].reverse().find(m => m.to.includes(email) && m.devLink?.includes(kind))?.devLink.split('=')[1];
+const lastLinkNow = (email, kind) => [...mailer.sent].reverse().find(m => m.to.includes(email) && m.devLink?.includes(kind))?.devLink.split('=')[1];
 const PW = 'Correct-Horse-Battery-77';
+async function lastLink(email, kind) { await drainMail(); return lastLinkNow(email, kind); }
 async function newHost(tag) {
   const c = client(), email = `owner-${tag}@example.com`;
   const r = await c('POST', '/api/auth/signup', { orgName: `Host ${tag}`, name: `Owner ${tag}`, email, password: PW, ...(await solved(c, 'signup')) });
   assert.equal(r.s, 200, JSON.stringify(r.b));
-  const v = await c('POST', '/api/auth/verify', { token: lastLink(email, 'verify') }); assert.equal(v.s, 200);
+  const v = await c('POST', '/api/auth/verify', { token: await lastLink(email, 'verify') }); assert.equal(v.s, 200);
   const me = await c('GET', '/api/auth/me');
   return { c, email, org: me.b.org };
 }
@@ -86,6 +87,7 @@ test('full ticket flow sends the requester an email at all 3 steps; tracking nee
   assert.equal((await A.c('POST', `/api/tickets/${id}/complete`, {})).s, 409, 'cannot finish before starting');
   assert.equal((await A.c('POST', `/api/tickets/${id}/start`, {})).b.status, 'progress');
   assert.equal((await A.c('POST', `/api/tickets/${id}/complete`, { resolution: 'Fixed' })).b.status, 'complete');
+  await drainMail();
   const steps = store.d.outbox.filter(m => m.ticket === id && m.to.includes('req@example.com')).map(m => m.event);
   assert.deepEqual(steps, ['created', 'started', 'completed']);
   const pub = client();
@@ -108,8 +110,8 @@ test('seats + category scoping: responders only see and act on their categories'
   await A.c('POST', '/api/team', { name: 'Bo Build', email: 'bo@example.com', role: 'responder', categories: ['building'] });
   const full = await A.c('POST', '/api/team', { name: 'Extra One', email: 'extra@example.com', categories: ['tech'] });
   assert.equal(full.s, 402, 'trial has 3 seats: owner + 2');
-  const t = client(); const info = await t('GET', `/api/auth/invite-info?token=${lastLink('tess@example.com', 'invite')}`); assert.equal(info.b.org, 'Host a');
-  assert.equal((await t('POST', '/api/auth/accept-invite', { token: lastLink('tess@example.com', 'invite'), password: 'Blue-Kettle-Orbit-4491' })).s, 200);
+  const t = client(); const info = await t('GET', `/api/auth/invite-info?token=${await lastLink('tess@example.com', 'invite')}`); assert.equal(info.b.org, 'Host a');
+  assert.equal((await t('POST', '/api/auth/accept-invite', { token: await lastLink('tess@example.com', 'invite'), password: 'Blue-Kettle-Orbit-4491' })).s, 200);
   const building = await ticket(A.org.slug, A.org.id, { category: 'building', sub: 'Lighting', location: 'Hall' });
   const tech = await ticket(A.org.slug, A.org.id, { category: 'tech', sub: 'Phone', location: 'Desk 4' });
   const list = await t('GET', '/api/tickets');
@@ -118,7 +120,9 @@ test('seats + category scoping: responders only see and act on their categories'
   assert.equal((await t('POST', `/api/tickets/${tech.b.id}/start`, {})).s, 200);
   assert.equal((await t('GET', '/api/team')).s, 403, 'responders cannot manage team');
   assert.equal((await t('GET', '/api/billing')).s, 403, 'responders cannot see billing');
+  await drainMail();
   assert.ok(mailer.sent.some(m => m.to.includes('tess@example.com') && /New high ticket/.test(m.subject)), 'tech member alerted');
+  assert.ok(!mailer.sent.some(m => m.to.includes('bo@example.com') && /Phone/.test(m.subject)), 'building member not alerted for tech');
 });
 
 test('one subscription per host; owner adds seats', async () => {
@@ -174,4 +178,33 @@ test('security headers and session cookie flags', async () => {
   assert.match(r.headers.get('permissions-policy'), /microphone=\(self\)/);
   const c = client(); const raw = await fetch(base + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: A.email, password: PW }) });
   assert.match(raw.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/);
+});
+
+test('email queue: every requester update carries the private tracking link; portal never sees email bodies', async () => {
+  const r = await ticket(A.org.slug, A.org.id, { sub: 'Software / App', location: 'Lab 3' }); const { id, trackCode } = r.b;
+  await A.c('POST', `/api/tickets/${id}/start`, {}); await A.c('POST', `/api/tickets/${id}/complete`, { resolution: 'Reinstalled' });
+  await drainMail();
+  const mine = mailer.sent.filter(m => m.to.includes('req@example.com') && m.subject.includes(id));
+  assert.equal(mine.length, 3);
+  assert.ok(mine.every(m => m.text.includes('/track#' + trackCode)), 'all 3 emails link to tracking');
+  const list = await A.c('GET', '/api/tickets');
+  assert.ok(list.b.outbox.every(m => m.text === undefined && m.html === undefined), 'no bodies in portal');
+  assert.ok(list.b.tickets.every(t => t.trackCode === undefined), 'no tracking codes in portal');
+});
+
+test('help code lookup and resend confirmation', async () => {
+  const me = await A.c('GET', '/api/auth/me'); assert.match(me.b.org.code, /^[A-Z2-9]{6}$/);
+  const pc = client();
+  assert.equal((await pc('GET', `/api/public/code/${me.b.org.code.toLowerCase()}`)).b.slug, A.org.slug);
+  assert.equal((await pc('GET', '/api/public/code/ZZZZZZ')).s, 404);
+  const c = client(), email = 'unv@example.com'; // created (unconfirmed) earlier in this suite
+  await drainMail(); const before = mailer.sent.filter(m => m.to.includes(email)).length;
+  assert.equal((await c('POST', '/api/auth/resend-verify', { email })).s, 200);
+  assert.equal((await c('POST', '/api/auth/resend-verify', { email: 'nobody@example.com' })).s, 200, 'same answer for unknown emails');
+  await drainMail(); assert.equal(mailer.sent.filter(m => m.to.includes(email)).length, before + 1);
+});
+
+test('home page is the requester page; team app is separate', async () => {
+  const home = await (await fetch(base + '/')).text(); assert.match(home, /id="bigbtn"/); assert.match(home, /Track/);
+  const app2 = await (await fetch(base + '/app')).text(); assert.match(app2, /app\.js/);
 });

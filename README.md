@@ -35,7 +35,7 @@ npm test          # 12 security + flow tests
 npm start         # → http://localhost:3000
 ```
 
-1. Open **http://localhost:3000** and create a host account.
+1. Open **http://localhost:3000/app** → **Create host account**. (The home page `/` is the requester's big **I Need** button with **Track your ticket** below it.)
 2. Without email set up, the **confirmation link prints in the terminal**. Open it to activate.
 3. You land in the **Response portal**. Visit **Team** to invite members and assign categories (invite links also print in the terminal), and **QR codes** to print room codes.
 4. Your public help page is `http://localhost:3000/r/<your-host-link>` (shown on the QR codes tab).
@@ -58,6 +58,14 @@ It also re-runs every Monday to catch newly published vulnerabilities. Dependabo
 | Public | — | — | — | — | — |
 
 Requesters never need an account. They track tickets with a private 12-character code.
+
+## How people reach a host
+- **QR code / link:** `/r/<host>?loc=Room 12` opens that host's button with the room filled in, and remembers the host on that phone.
+- **Help code:** on the home page, tapping **I Need** asks once for the host's 6-character code (shown in the Team app and printed on every QR poster).
+
+## Operator tools (on the Oracle server)
+- `sudo ihq-email`: set the SMTP account (password typed hidden) and send a test email.
+- `sudo ihq-admin hosts | extend-trial <code> <days> | seats <code> <n> | activate <code> [days] | test-email <address>`
 
 ## Configuration
 

@@ -216,3 +216,18 @@ dialog::backdrop{background:rgba(1,28,85,.45)}
   body{background:#fff}
   .qrcard{box-shadow:none;border:1px dashed #999}
 }
+
+/* home: tracking link under the button, organization chip */
+.tracklink{display:inline-block;margin-top:30px;padding:12px 18px;border-radius:14px;background:#fff;border:1px solid var(--line);color:var(--ink2);text-decoration:none;font-size:15px}
+.tracklink b{color:var(--blue)}
+.tracklink:hover{box-shadow:var(--shadow)}
+.orgchip{display:inline-flex;gap:8px;align-items:center;margin-top:18px;font-size:14px;color:var(--ink2)}
+.orgchip button{border:0;background:none;color:var(--blue);font-weight:650;padding:4px}
+.authtabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--bg);padding:4px;border-radius:12px;margin:0 0 18px}
+.authtabs button{border:0;background:none;padding:10px;border-radius:9px;font-weight:700;color:var(--ink2);min-height:44px}
+.authtabs button.on{background:#fff;color:var(--blue);box-shadow:var(--shadow)}
+.steps{display:grid;gap:10px;margin-top:12px}
+.steps li{display:flex;gap:12px;align-items:flex-start}
+.steps .n{flex:none;width:28px;height:28px;border-radius:50%;background:var(--blueSoft);color:var(--blue);display:grid;place-items:center;font-weight:800}
+.steps .n.done{background:var(--lowSoft);color:var(--low)}
+.helpcode{font:800 20px ui-monospace,Menlo,monospace;letter-spacing:.12em;color:var(--navy)}

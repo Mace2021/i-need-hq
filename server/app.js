@@ -11,6 +11,43 @@ const billing = require('./billing');
 
 const store = new Store(config.DATA_DIR);
 const mailer = new Mailer();
+
+// ---------- outgoing email queue: persisted, non-blocking, retried with backoff ----------
+function queueMail(to, msg, meta = {}) {
+  const rec = { id: crypto.randomUUID(), to: [].concat(to), subject: msg.subject, text: msg.text, html: msg.html, at: new Date().toISOString(),
+    status: 'queued', attempts: 0, nextAt: Date.now(), ...meta };
+  store.tx(d => { d.outbox.push(rec); if (d.outbox.length > 5000) d.outbox.splice(0, d.outbox.length - 5000); });
+  setImmediate(pumpMail);
+  return rec;
+}
+let pumping = false;
+async function pumpMail() {
+  if (pumping) return; pumping = true;
+  try {
+    for (;;) {
+      const due = store.d.outbox.filter(m => m.status === 'queued' && m.nextAt <= Date.now()).slice(0, 20);
+      if (!due.length) break;
+      for (const m of due) {
+        const ok = await mailer.deliver(m.to, m, m.devLink);
+        store.tx(() => {
+          m.attempts++;
+          if (ok) { m.status = mailer.configured ? 'sent' : 'logged'; m.sentAt = new Date().toISOString(); }
+          else if (m.attempts >= 6) m.status = 'failed';
+          else m.nextAt = Date.now() + 2 ** m.attempts * 30e3; // 1m, 2m, 4m, 8m, 16m
+          if (m.status !== 'queued') { delete m.text; delete m.html; delete m.devLink; }
+        });
+      }
+    }
+  } finally { pumping = false; }
+}
+setInterval(pumpMail, 15e3).unref();
+setImmediate(pumpMail);
+async function drainMail() { for (let i = 0; i < 50 && store.d.outbox.some(m => m.status === 'queued' && m.nextAt <= Date.now()); i++) { await pumpMail(); await new Promise(r => setTimeout(r, 5)); } }
+
+// ---------- short help codes hosts can print or share ("enter code K7QM2X") ----------
+const HELP_ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+function newHelpCode() { for (;;) { const c = Array.from(crypto.randomBytes(6), b => HELP_ABC[b % HELP_ABC.length]).join(''); if (!store.d.orgs.some(o => o.code === c)) return c; } }
+store.tx(d => d.orgs.forEach(o => { if (!o.code) o.code = newHelpCode(); }));
 const app = express();
 const db = () => store.d;
 
@@ -62,12 +99,13 @@ function publicTicket(t) {
     history: t.history.map(h => ({ at: h.at, status: h.status, text: h.text })) };
 }
 function teamTicket(t) {
-  const { trackHash: _h, attachments, orgId, ...rest } = t;
+  const { trackHash: _h, trackCode: _c, attachments, orgId, ...rest } = t;
+  rest.watchers = (t.watchers || []).map(w => ({ email: w.email }));
   return { ...rest, hasPhoto: !!attachments?.photo, hasAudio: !!attachments?.audio };
 }
 function orgSummary(org) {
   const s = org.subscription;
-  return { id: org.id, name: org.name, slug: org.slug, categories: org.categories, active: billing.isActive(org),
+  return { id: org.id, name: org.name, slug: org.slug, code: org.code, categories: org.categories, active: billing.isActive(org),
     subscription: { status: s.status, plan: s.plan, seats: s.seats, trialEndsAt: s.trialEndsAt, currentPeriodEnd: s.currentPeriodEnd }, seatsUsed: seatsUsed(org) };
 }
 async function notifyWebhook(org, text) {
@@ -170,7 +208,7 @@ app.get('/api/auth/me', (req, res) => {
   if (!req.user) return res.json({ user: null });
   const u = req.user;
   res.json({ user: { id: u.id, name: u.name, email: u.email, role: u.role, categories: u.categories, mfa: !!u.mfa?.enabled },
-    org: orgSummary(req.org), csrf: req.session.csrf, catalog: CATEGORIES, billingMode: config.BILLING_MODE, mfaRequired: config.REQUIRE_MFA_FOR_ADMINS && isStaff(u) });
+    org: orgSummary(req.org), csrf: req.session.csrf, catalog: CATEGORIES, billingMode: config.BILLING_MODE, emailLive: mailer.configured, mfaRequired: config.REQUIRE_MFA_FOR_ADMINS && isStaff(u) });
 });
 
 app.post('/api/auth/signup', S.limit('signup', 5, 3600e3), humanCheck(() => 'signup'), ah(async (req, res) => {
@@ -180,11 +218,11 @@ app.post('/api/auth/signup', S.limit('signup', 5, 3600e3), humanCheck(() => 'sig
   const p = S.passwordProblem(pw, email, name, orgName); if (p) return fail(res, 400, p);
   if (db().users.some(u => u.email === email)) {
     // don't reveal that the account exists; tell the real owner instead
-    await mailer.send(email, simpleEmail('Someone tried to sign up with your email', ['Someone tried to create an I Need HQ host account with this email address. If it was you, sign in or reset your password instead.']));
+    queueMail(email, simpleEmail('Someone tried to sign up with your email', ['Someone tried to create an I Need HQ host account with this email address. If it was you, sign in or reset your password instead.']));
     return res.json({ ok: true, verify: true });
   }
   const slugBase = orgName.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'host';
-  const org = { id: uid(), name: orgName, slug: `${slugBase}-${S.randomToken(3).toLowerCase().replace(/[^a-z0-9]/g, 'x')}`, createdAt: now(), seq: 1000,
+  const org = { id: uid(), code: newHelpCode(), name: orgName, slug: `${slugBase}-${S.randomToken(3).toLowerCase().replace(/[^a-z0-9]/g, 'x')}`, createdAt: now(), seq: 1000,
     categories: Object.keys(CATEGORIES),
     subscription: { plan: 'trial', status: 'trialing', seats: config.TRIAL_SEATS, trialEndsAt: new Date(Date.now() + config.TRIAL_DAYS * 864e5).toISOString() } };
   const user = { id: uid(), orgId: org.id, email, name, role: 'owner', categories: ['*'], passHash: S.hashPassword(pw), status: 'unverified', failed: 0, createdAt: now() };
@@ -192,7 +230,7 @@ app.post('/api/auth/signup', S.limit('signup', 5, 3600e3), humanCheck(() => 'sig
   store.tx(d => { d.orgs.push(org); d.users.push(user); d.tokens.push({ hash: S.sha256(token), type: 'verify', userId: user.id, expiresAt: new Date(Date.now() + 48 * 3600e3).toISOString() }); });
   req.auditOrg = org.id; req.auditActor = email; store.tx(() => audit(req, 'host.created', org.slug));
   const link = `${config.APP_URL}/app#verify=${token}`;
-  await mailer.send(email, simpleEmail('Confirm your I Need HQ host account', [`Hi ${name},`, `Confirm your email to activate ${orgName} on I Need HQ. This link expires in 48 hours.`], { href: link, label: 'Confirm email' }), { devLink: link });
+  queueMail(email, simpleEmail('Confirm your I Need HQ host account', [`Hi ${name},`, `Confirm your email to activate ${orgName} on I Need HQ. This link expires in 48 hours.`], { href: link, label: 'Confirm email' }), { devLink: link });
   res.json({ ok: true, verify: true });
 }));
 
@@ -201,6 +239,16 @@ function useToken(type, token) {
   if (!t || Date.now() > new Date(t.expiresAt)) return null;
   return t;
 }
+app.post('/api/auth/resend-verify', S.limit('resend', 3, 3600e3), (req, res) => {
+  const u = db().users.find(x => x.email === normEmail(req.body.email) && x.status === 'unverified');
+  if (u) {
+    const token = S.randomToken(32), org = db().orgs.find(o => o.id === u.orgId);
+    store.tx(d => { d.tokens = d.tokens.filter(t => !(t.type === 'verify' && t.userId === u.id)); d.tokens.push({ hash: S.sha256(token), type: 'verify', userId: u.id, expiresAt: new Date(Date.now() + 48 * 3600e3).toISOString() }); });
+    const link = `${config.APP_URL}/app#verify=${token}`;
+    queueMail(u.email, simpleEmail('Confirm your I Need HQ host account', [`Hi ${u.name},`, `Confirm your email to activate ${org.name} on I Need HQ. This link expires in 48 hours.`], { href: link, label: 'Confirm email' }), { devLink: link });
+  }
+  res.json({ ok: true });
+});
 app.post('/api/auth/verify', S.limit('verify', 20, 3600e3), (req, res) => {
   const t = useToken('verify', req.body.token); if (!t) return fail(res, 400, 'This link is invalid or expired.');
   const u = userById(t.userId);
@@ -255,7 +303,7 @@ app.post('/api/auth/forgot', S.limit('forgot', 5, 3600e3), ah(async (req, res) =
     const token = S.randomToken(32);
     store.tx(d => { d.tokens = d.tokens.filter(t => !(t.type === 'reset' && t.userId === u.id)); d.tokens.push({ hash: S.sha256(token), type: 'reset', userId: u.id, expiresAt: new Date(Date.now() + 30 * 60e3).toISOString() }); });
     const link = `${config.APP_URL}/app#reset=${token}`;
-    await mailer.send(email, simpleEmail('Reset your I Need HQ password', ['Use the button below to choose a new password. The link works once and expires in 30 minutes.', 'If you didn’t ask for this, you can ignore this email.'], { href: link, label: 'Reset password' }), { devLink: link });
+    queueMail(email, simpleEmail('Reset your I Need HQ password', ['Use the button below to choose a new password. The link works once and expires in 30 minutes.', 'If you didn’t ask for this, you can ignore this email.'], { href: link, label: 'Reset password' }), { devLink: link });
   }
   res.json({ ok: true }); // same answer either way
 }));
@@ -265,7 +313,7 @@ app.post('/api/auth/reset', S.limit('reset', 10, 3600e3), ah(async (req, res) =>
   const p = S.passwordProblem(req.body.password, u.email, u.name, org.name); if (p) return fail(res, 400, p);
   store.tx(() => { t.used = true; u.passHash = S.hashPassword(String(req.body.password)); u.failed = 0; u.lockedUntil = null; });
   killSessions(u.id); req.user = u; req.org = org; store.tx(() => audit(req, 'auth.password_reset'));
-  await mailer.send(u.email, simpleEmail('Your password was changed', ['Your I Need HQ password was just reset and all other sessions were signed out. If this wasn’t you, contact your host owner immediately.']));
+  queueMail(u.email, simpleEmail('Your password was changed', ['Your I Need HQ password was just reset and all other sessions were signed out. If this wasn’t you, contact your host owner immediately.']));
   res.json({ ok: true });
 }));
 app.post('/api/auth/accept-invite', S.limit('invite', 10, 3600e3), (req, res) => {
@@ -288,7 +336,7 @@ app.post('/api/auth/password', auth, ah(async (req, res) => {
   if (!S.verifyPassword(req.body.current, u.passHash)) return fail(res, 400, 'Current password is incorrect.');
   const p = S.passwordProblem(req.body.next, u.email, u.name, req.org.name); if (p) return fail(res, 400, p);
   store.tx(() => { u.passHash = S.hashPassword(String(req.body.next)); }); killSessions(u.id, req.session.idHash); audit(req, 'auth.password_changed'); store.tx(() => {});
-  await mailer.send(u.email, simpleEmail('Your password was changed', ['Your I Need HQ password was changed and your other sessions were signed out. If this wasn’t you, reset your password now.']));
+  queueMail(u.email, simpleEmail('Your password was changed', ['Your I Need HQ password was changed and your other sessions were signed out. If this wasn’t you, reset your password now.']));
   res.json({ ok: true });
 }));
 app.post('/api/auth/mfa/setup', auth, ah(async (req, res) => {
@@ -303,7 +351,7 @@ app.post('/api/auth/mfa/enable', auth, ah(async (req, res) => {
   const step = S.verifyTotp(secret, clean(req.body.code, 6)); if (step < 0) return fail(res, 400, 'That code didn’t match. Check your phone’s clock and try again.');
   store.tx(() => { u.mfa = { enabled: true, secret: u.mfaPending, lastStep: step }; delete u.mfaPending; });
   audit(req, 'auth.mfa_enabled'); store.tx(() => {});
-  await mailer.send(u.email, simpleEmail('Two-step verification is on', ['Two-step verification was turned on for your I Need HQ account.']));
+  queueMail(u.email, simpleEmail('Two-step verification is on', ['Two-step verification was turned on for your I Need HQ account.']));
   res.json({ ok: true });
 }));
 app.post('/api/auth/mfa/disable', auth, ah(async (req, res) => {
@@ -313,7 +361,7 @@ app.post('/api/auth/mfa/disable', auth, ah(async (req, res) => {
   if (!S.verifyPassword(req.body.password, u.passHash)) return fail(res, 400, 'Password is incorrect.');
   if (S.verifyTotp(S.decrypt(Buffer.from(u.mfa.secret, 'base64'), 'mfa:' + u.id).toString(), clean(req.body.code, 6), u.mfa.lastStep) < 0) return fail(res, 400, 'That code didn’t work.');
   store.tx(() => { u.mfa = { enabled: false }; }); audit(req, 'auth.mfa_disabled'); store.tx(() => {});
-  await mailer.send(u.email, simpleEmail('Two-step verification was turned off', ['Two-step verification was turned off for your I Need HQ account. If this wasn’t you, reset your password now.']));
+  queueMail(u.email, simpleEmail('Two-step verification was turned off', ['Two-step verification was turned off for your I Need HQ account. If this wasn’t you, reset your password now.']));
   res.json({ ok: true });
 }));
 app.get('/api/auth/sessions', auth, (req, res) => {
@@ -321,13 +369,19 @@ app.get('/api/auth/sessions', auth, (req, res) => {
 });
 
 // ======================= PUBLIC (requesters) =======================
+app.get('/api/public/code/:code', S.limit('code', 20, 10 * 60e3), (req, res) => {
+  const c = String(req.params.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+  const org = c.length === 6 && db().orgs.find(o => o.code === c);
+  if (!org) return fail(res, 404, 'We couldn’t find that help code. Check it and try again.');
+  res.json({ slug: org.slug, name: org.name });
+});
 app.get('/api/public/org/:slug', S.limit('org', 120, 60e3), (req, res) => {
   const org = orgBySlug(req.params.slug); if (!org) return fail(res, 404, 'This help page doesn’t exist.');
   res.json({ id: org.id, name: org.name, slug: org.slug, active: billing.isActive(org),
     categories: org.categories.filter(k => CATEGORIES[k]).map(k => ({ key: k, label: CATEGORIES[k].label, subs: CATEGORIES[k].subs })) });
 });
 
-app.post('/api/public/org/:slug/tickets', S.limit('ticket-ip', 6, 10 * 60e3), S.limit('ticket-org', 300, 3600e3, req => req.params.slug),
+app.post('/api/public/org/:slug/tickets', S.limit('ticket-ip', 30, 10 * 60e3), S.limit('ticket-org', 300, 3600e3, req => req.params.slug),
   (req, res, next) => { const org = orgBySlug(req.params.slug); if (!org) return fail(res, 404, 'Not found'); if (!billing.isActive(org)) return fail(res, 402, 'This help page is temporarily unavailable.'); req.org = org; next(); },
   humanCheck(req => 'ticket:' + req.org.id), ah(async (req, res) => {
   const b = req.body, org = req.org;
@@ -351,16 +405,15 @@ app.post('/api/public/org/:slug/tickets', S.limit('ticket-ip', 6, 10 * 60e3), S.
   store.tx(d => {
     org.seq += 1;
     ticket = { ...t, orgId: org.id, id: 'IN-' + org.seq, status: 'new', createdAt: now(), dueAt: new Date(Date.now() + SLA_HOURS[t.urgency] * 3600e3).toISOString(),
-      attachments, trackHash: trackHash(code), watchers: [], notes: [], history: [{ at: now(), status: 'new', by: 'requester', text: 'Ticket submitted' }] };
+      attachments, trackHash: trackHash(code), trackCode: code, watchers: [], notes: [], history: [{ at: now(), status: 'new', by: 'requester', text: 'Ticket submitted' }] };
     d.tickets.push(ticket);
     store.audit({ orgId: org.id, actor: 'requester', action: 'ticket.created', target: ticket.id, detail: `${sub} @ ${t.location}`, ip: req.ip });
   });
   const trackUrl = `${config.APP_URL}/track#${code}`;
-  const rec = await mailer.send(t.email, ticketEmail(ticket, org, 'created', { trackUrl }), { orgId: org.id, ticket: ticket.id, event: 'created' });
+  queueMail(t.email, ticketEmail(ticket, org, 'created', { trackUrl }), { orgId: org.id, ticket: ticket.id, event: 'created' });
   // alert only the team members assigned to this category
   const team = db().users.filter(u => u.orgId === org.id && u.status === 'active' && (isStaff(u) && u.role === 'owner' ? true : u.categories.includes('*') || u.categories.includes(category)));
-  const teamRec = team.length ? await mailer.send(team.map(u => u.email), simpleEmail(`[${ticket.id}] New ${t.urgency} ticket: ${sub}`, [`${CATEGORIES[category].label} › ${sub} at ${t.location}. Urgency: ${t.urgency}.`], { href: `${config.APP_URL}/app#portal`, label: 'Open the portal' }), { orgId: org.id, ticket: ticket.id, event: 'team-alert' }) : null;
-  store.tx(d => { d.outbox.push(rec); if (teamRec) d.outbox.push(teamRec); if (d.outbox.length > 5000) d.outbox.splice(0, d.outbox.length - 5000); });
+  if (team.length) queueMail(team.map(u => u.email), simpleEmail(`[${ticket.id}] New ${t.urgency} ticket: ${sub}`, [`${CATEGORIES[category].label} › ${sub} at ${t.location}. Urgency: ${t.urgency}.`], { href: `${config.APP_URL}/app#portal`, label: 'Open the portal' }), { orgId: org.id, ticket: ticket.id, event: 'team-alert' });
   notifyWebhook(org, `🆕 ${ticket.id} ${sub} @ ${t.location} [${t.urgency}]`);
   res.status(201).json({ id: ticket.id, trackCode: code });
 }));
@@ -378,9 +431,8 @@ app.post('/api/public/org/:slug/follow', S.limit('follow', 5, 10 * 60e3),
   if (!emailOk(email)) return fail(res, 400, 'Enter a valid email.');
   if (!t || t.status === 'complete') return fail(res, 404, 'That ticket is closed or doesn’t exist.');
   const code = newTrackCode();
-  store.tx(() => { if (email !== t.email && !t.watchers.some(w => w.email === email)) t.watchers.push({ email, trackHash: trackHash(code) }); });
-  const rec = await mailer.send(email, ticketEmail(t, req.org, 'created', { watcher: true, trackUrl: `${config.APP_URL}/track#${code}` }), { orgId: req.org.id, ticket: t.id, event: 'follow' });
-  store.tx(d => d.outbox.push(rec));
+  store.tx(() => { if (email !== t.email && !t.watchers.some(w => w.email === email)) t.watchers.push({ email, trackHash: trackHash(code), trackCode: code }); });
+  queueMail(email, ticketEmail(t, req.org, 'created', { watcher: true, trackUrl: `${config.APP_URL}/track#${code}` }), { orgId: req.org.id, ticket: t.id, event: 'follow' });
   res.json({ ok: true, id: t.id, trackCode: code });
 }));
 function findByCode(code) {
@@ -404,7 +456,7 @@ app.get('/api/tickets', auth, (req, res) => {
   const visible = db().tickets.filter(t => canSee(req.user, t)), ids = new Set(visible.map(t => t.id));
   res.json({
     tickets: visible.map(teamTicket).reverse(),
-    outbox: db().outbox.filter(m => m.orgId === req.org.id && ids.has(m.ticket)).slice(-80).reverse(),
+    outbox: db().outbox.filter(m => m.orgId === req.org.id && ids.has(m.ticket)).slice(-80).reverse().map(m => ({ to: m.to, subject: m.subject, at: m.at, status: m.status, event: m.event, ticket: m.ticket })),
     log: db().audit.filter(a => a.orgId === req.org.id && a.action.startsWith('ticket.') && ids.has(a.target)).slice(-80).reverse().map(a => ({ at: a.at, text: `${a.target} ${a.action.split('.')[1]}${a.detail ? ' — ' + a.detail : ''} (${a.actor.replace(/ <.*>/, '')})` })),
   });
 });
@@ -426,9 +478,9 @@ function move(to) {
       audit(req, to === 'progress' ? 'ticket.started' : 'ticket.completed', t.id, resolution);
     });
     const ev = to === 'progress' ? 'started' : 'completed';
-    const recs = [await mailer.send(t.email, ticketEmail(t, req.org, ev, { trackUrl: `${config.APP_URL}/track` }), { orgId: req.org.id, ticket: t.id, event: ev })];
-    for (const w of t.watchers) recs.push(await mailer.send(w.email, ticketEmail(t, req.org, ev, { watcher: true }), { orgId: req.org.id, ticket: t.id, event: ev }));
-    store.tx(d => d.outbox.push(...recs));
+    // every update email carries the requester's own private tracking link
+    queueMail(t.email, ticketEmail(t, req.org, ev, { trackUrl: t.trackCode ? `${config.APP_URL}/track#${t.trackCode}` : `${config.APP_URL}/track` }), { orgId: req.org.id, ticket: t.id, event: ev });
+    for (const w of t.watchers) queueMail(w.email, ticketEmail(t, req.org, ev, { watcher: true, trackUrl: w.trackCode ? `${config.APP_URL}/track#${w.trackCode}` : undefined }), { orgId: req.org.id, ticket: t.id, event: ev });
     notifyWebhook(req.org, `${to === 'progress' ? '🛠' : '✅'} ${t.id} ${ev} by ${by}`);
     res.json(teamTicket(t));
   });
@@ -470,9 +522,18 @@ app.post('/api/team', auth, role('owner', 'admin'), activeSub, S.limit('invite-s
   const token = S.randomToken(32);
   store.tx(d => { d.users.push(u); d.tokens.push({ hash: S.sha256(token), type: 'invite', userId: u.id, expiresAt: new Date(Date.now() + 72 * 3600e3).toISOString() }); audit(req, 'team.invited', email, `${r}: ${categories.join(', ')}`); });
   const link = `${config.APP_URL}/app#invite=${token}`;
-  await mailer.send(email, simpleEmail(`${req.user.name} invited you to ${req.org.name} on I Need HQ`, [`Hi ${name},`, `You’ve been added to the ${req.org.name} response team. Set your password to start handling requests. This invite expires in 72 hours.`], { href: link, label: 'Accept invite' }), { devLink: link });
+  queueMail(email, simpleEmail(`${req.user.name} invited you to ${req.org.name} on I Need HQ`, [`Hi ${name},`, `You’ve been added to the ${req.org.name} response team. Set your password to start handling requests. This invite expires in 72 hours.`], { href: link, label: 'Accept invite' }), { devLink: link });
   res.status(201).json(memberView(u));
 }));
+app.post('/api/team/:id/resend', auth, role('owner', 'admin'), S.limit('invite-resend', 10, 3600e3), (req, res) => {
+  const u = db().users.find(x => x.id === req.params.id && x.orgId === req.org.id && x.status === 'invited');
+  if (!u) return fail(res, 400, 'Only pending invites can be resent.');
+  const token = S.randomToken(32);
+  store.tx(d => { d.tokens = d.tokens.filter(t => !(t.type === 'invite' && t.userId === u.id)); d.tokens.push({ hash: S.sha256(token), type: 'invite', userId: u.id, expiresAt: new Date(Date.now() + 72 * 3600e3).toISOString() }); audit(req, 'team.invite_resent', u.email); });
+  const link = `${config.APP_URL}/app#invite=${token}`;
+  queueMail(u.email, simpleEmail(`${req.user.name} invited you to ${req.org.name} on I Need HQ`, [`Hi ${u.name},`, `You’ve been added to the ${req.org.name} response team. Set your password to start handling requests. This invite expires in 72 hours.`], { href: link, label: 'Accept invite' }), { devLink: link });
+  res.json({ ok: true });
+});
 app.patch('/api/team/:id', auth, role('owner', 'admin'), (req, res) => {
   const u = db().users.find(x => x.id === req.params.id && x.orgId === req.org.id); if (!u) return fail(res, 404, 'Member not found.');
   if (u.role === 'owner' && req.user.role !== 'owner') return fail(res, 403, 'You can’t change the owner.');
@@ -503,7 +564,8 @@ app.get('/api/audit', auth, role('owner', 'admin'), (req, res) => {
 });
 
 // ======================= BILLING (owner only) — one subscription per host =======================
-app.get('/api/billing', auth, role('owner'), (req, res) => res.json({ ...orgSummary(req.org), mode: config.BILLING_MODE }));
+const stripeReady = () => !!(config.STRIPE_SECRET_KEY && config.STRIPE_PRICE_ID);
+app.get('/api/billing', auth, role('owner'), (req, res) => res.json({ ...orgSummary(req.org), mode: config.BILLING_MODE, stripeReady: stripeReady() }));
 app.post('/api/billing/seats', auth, role('owner'), ah(async (req, res) => {
   const seats = Math.floor(+req.body.seats);
   if (!(seats >= 1 && seats <= config.MAX_SEATS)) return fail(res, 400, `Choose between 1 and ${config.MAX_SEATS} seats.`);
@@ -519,6 +581,7 @@ app.post('/api/billing/checkout', auth, role('owner'), ah(async (req, res) => {
     store.tx(() => { Object.assign(req.org.subscription, { status: 'active', plan: 'paid', seats: Math.max(req.org.subscription.seats, seatsUsed(req.org)), currentPeriodEnd: new Date(Date.now() + 30 * 864e5).toISOString() }); audit(req, 'billing.dev_activate'); });
     return res.json({ ok: true, dev: true });
   }
+  if (!stripeReady()) return fail(res, 503, 'Online payment isn’t switched on yet. Your trial keeps working; contact I Need HQ support to extend it.');
   res.json({ url: await billing.checkoutUrl(req.org, req.user, Math.max(seatsUsed(req.org), Math.floor(+req.body.seats) || 1)) });
 }));
 app.post('/api/billing/portal', auth, role('owner'), ah(async (req, res) => res.json({ url: await billing.portalUrl(req.org) })));
@@ -529,13 +592,13 @@ const pub = path.join(__dirname, '..', 'public');
 app.get('/.well-known/security.txt', (req, res) => res.type('text').send(
   `Contact: mailto:security@${CANONICAL.hostname}\nExpires: ${new Date(Date.now() + 365 * 864e5).toISOString()}\nPreferred-Languages: en\nCanonical: ${config.APP_URL}/.well-known/security.txt\n`));
 const page = f => (req, res) => res.sendFile(path.join(pub, f));
-app.get('/', page('index.html'));
+app.get('/', page('request.html'));
 app.get('/app', page('app.html'));
 app.get('/track', page('request.html'));
 app.get('/r/:slug', page('request.html'));
 app.use(express.static(pub, { index: false, dotfiles: 'deny', maxAge: config.PROD ? '1h' : 0 }));
 app.use('/api', (req, res) => fail(res, 404, 'Not found'));
-app.use((req, res) => res.status(404).sendFile(path.join(pub, 'index.html')));
+app.use((req, res) => res.status(404).sendFile(path.join(pub, 'request.html')));
 
 // never leak stack traces
 app.use((err, req, res, _next) => {
@@ -545,4 +608,4 @@ app.use((err, req, res, _next) => {
   fail(res, 500, err.expose ? err.message : (/billing|subscription|seats/i.test(err.message) ? err.message : 'Something went wrong. Please try again.'));
 });
 
-module.exports = { app, store, mailer };
+module.exports = { app, store, mailer, drainMail };

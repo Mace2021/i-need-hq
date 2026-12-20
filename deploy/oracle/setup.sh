@@ -166,6 +166,46 @@ WantedBy=timers.target
 EOF
 systemctl daemon-reload && systemctl enable --now ihq-backup.timer >/dev/null
 
+say "Operator tools: ihq-email, ihq-admin"
+cat > /usr/local/bin/ihq-admin <<'EOF2'
+#!/usr/bin/env bash
+# Pause the app while host data changes, so nothing is overwritten.
+set -e
+[ "$(id -u)" = 0 ] || { echo "Run with sudo."; exit 1; }
+run() { runuser -u ihq -- node --env-file=/etc/i-need-hq.env /opt/i-need-hq/server/admin.js "$@"; }
+case "${1:-}" in
+  test-email|hosts) run "$@" ;;
+  extend-trial|seats|activate) systemctl stop i-need-hq; trap 'systemctl start i-need-hq' EXIT; run "$@" ;;
+  *) run help ;;
+esac
+EOF2
+chmod 755 /usr/local/bin/ihq-admin
+cat > /usr/local/bin/ihq-email <<'EOF2'
+#!/usr/bin/env bash
+# Set the SMTP account I Need HQ sends email with. The password is typed hidden and stored only in /etc/i-need-hq.env.
+set -e
+[ "$(id -u)" = 0 ] || { echo "Run with sudo."; exit 1; }
+echo "Email setup. Examples:  Resend: smtp.resend.com / user 'resend' / password = API key"
+echo "                        Gmail:  smtp.gmail.com  / your Gmail / password = a Google App Password"
+read -rp "SMTP host: " H; read -rp "SMTP port [587]: " P; P=${P:-587}
+read -rp "SMTP username: " U; read -rsp "SMTP password or API key (hidden): " S; echo
+read -rp "From [I Need HQ <help@ineedhq.com>]: " F; F=${F:-I Need HQ <help@ineedhq.com>}
+python3 - "$H" "$P" "$U" "$S" "$F" <<'PY'
+import sys, re
+H, P, U, S, F = sys.argv[1:]
+q = lambda v: '"' + v.replace('\\', '\\\\').replace('"', '\\"') + '"'
+path = '/etc/i-need-hq.env'; lines = open(path).read().splitlines()
+vals = {'SMTP_HOST': q(H), 'SMTP_PORT': q(P), 'SMTP_USER': q(U), 'SMTP_PASS': q(S), 'MAIL_FROM': q(F)}
+out = [l for l in lines if l.split('=', 1)[0] not in vals] + [f'{k}={v}' for k, v in vals.items()]
+open(path, 'w').write('\n'.join(out) + '\n')
+PY
+chmod 640 /etc/i-need-hq.env; chown root:ihq /etc/i-need-hq.env
+systemctl restart i-need-hq
+read -rp "Send a test email to: " T
+[ -n "$T" ] && runuser -u ihq -- node --env-file=/etc/i-need-hq.env /opt/i-need-hq/server/admin.js test-email "$T"
+EOF2
+chmod 755 /usr/local/bin/ihq-email
+
 sleep 2
 say "Done"
 curl -fsS http://127.0.0.1:3000/healthz >/dev/null && echo "App: running ✅" || { echo "App: NOT running — see: sudo journalctl -u i-need-hq -n 50"; exit 1; }
@@ -173,4 +213,5 @@ IP=$(curl -fsS -4 https://ifconfig.me 2>/dev/null || echo "<this server's public
 echo "Point GoDaddy DNS:  A  @  →  $IP     and   A  www  →  $IP"
 echo "HTTPS turns on automatically a few minutes after DNS points here."
 [ "${FIRST_RUN:-0}" = 1 ] && echo "IMPORTANT: back up your encryption key now:  sudo grep DATA_KEY $ENVF   (store it in a password manager)"
-echo "Update later with:  sudo bash $APP/deploy/oracle/update.sh"
+echo "Set up email:      sudo ihq-email"
+echo "Manage hosts:      sudo ihq-admin hosts"

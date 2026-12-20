@@ -5,14 +5,15 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>I Need HQ — Get help</title>
+<meta name="description" content="Tap one button to report a problem and track it to done.">
 <link rel="icon" href="/assets/favicon.png">
 <link rel="stylesheet" href="/css/app.css">
 </head>
 <body>
 <header class="top">
-  <a class="brand" href="#" id="homeLink" aria-label="I Need HQ"><img src="/assets/logo.png" alt="I Need HQ"></a>
+  <a class="brand" href="/" id="homeLink" aria-label="I Need HQ home"><img src="/assets/logo.png" alt="I Need HQ"></a>
   <span class="orgname" id="orgName"></span>
-  <nav id="nav"><a href="#" id="navHelp">Get help</a><a href="/track" id="navTrack">Track a ticket</a></nav>
+  <nav id="nav"><a href="/track" id="navTrack">Track a ticket</a><a href="/app" id="navTeam">Response team</a></nav>
 </header>
 <main>
   <section class="view" id="v-home">
@@ -21,11 +22,13 @@
       <p>Tap the button, tell us what’s wrong, and the right team gets it right away. You’ll get an email at every step.</p>
       <button class="bigbtn" id="bigbtn">I Need<small>Tap to report</small></button>
       <div id="locpill"></div>
+      <a class="tracklink" href="/track" id="homeTrack">Already reported something? <b>Track your ticket →</b></a>
     </div>
   </section>
 
   <section class="view" id="v-closed">
-    <div class="wiz card pad" style="text-align:center"><div class="stepq" id="closedTitle">This help page is unavailable</div><p class="muted" id="closedMsg">Please contact your organization another way for now.</p></div>
+    <div class="wiz card pad" style="text-align:center"><div class="stepq" id="closedTitle">This help page is unavailable</div><p class="muted" id="closedMsg">Please contact your organization another way for now.</p>
+      <a class="btn" href="/" id="closedHome">Back to the start</a></div>
   </section>
 
   <section class="view" id="v-wizard">
@@ -44,12 +47,13 @@
   <section class="view" id="v-track">
     <div class="wiz card pad">
       <div class="stepq">Track your ticket</div>
-      <div class="stepsub">Enter the tracking code from your confirmation email.</div>
+      <div class="stepsub">Enter the tracking code from your confirmation screen or email.</div>
       <label class="f" for="trCode">Tracking code</label>
       <input class="in" id="trCode" placeholder="XXXX-XXXX-XXXX" autocapitalize="characters" autocomplete="off" spellcheck="false" style="font-family:ui-monospace,Menlo,monospace;letter-spacing:.08em">
       <div class="err" id="trErr" role="alert"></div>
       <button class="btn pri block" id="trGo" style="margin-top:14px">Check status</button>
       <div id="trOut"></div>
+      <p class="small muted" style="margin-top:18px">Need to report something new? <a href="/">Go to the I Need button</a>.</p>
     </div>
   </section>
 </main>

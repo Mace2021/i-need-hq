@@ -29,7 +29,7 @@ function ticketEmail(t, org, ev, { trackUrl, watcher } = {}) {
       lines: [hi, `${t.assigneeName || 'A team member'} has started working on ${t.id} (${where}).`, 'We’ll email you again when it’s resolved.'] },
     completed: { step: 3, color: '#1E9E62', subject: `[${t.id}] Resolved: ${t.sub}`, title: 'Your request is resolved',
       lines: [hi, `${t.id} (${where}) was marked complete by ${t.assigneeName || 'the team'}.`, ...(t.resolution ? [`What was done: ${t.resolution}`] : []),
-        'Not fixed? Reply to this email or open a new request. You can rate the help you got on the tracking page.'] },
+        'Not fixed? Open a new request from the same QR code or link. You can rate the help you got on the tracking page.'] },
   }[ev];
   const text = [...map.lines, trackUrl ? `Track it: ${trackUrl}` : '', '— I Need HQ'].filter(Boolean).join('\n\n');
   return { subject: oneLine(map.subject), text, html: layout({ ...map, ticket: t.id, button: trackUrl && { href: trackUrl, label: 'Track this ticket' } }) };
@@ -50,17 +50,21 @@ class Mailer {
     });
     this.sent = []; // dev/test inspection
   }
-  async send(to, msg, meta = {}) {
-    const rec = { to: [].concat(to), subject: msg.subject, at: new Date().toISOString(), ...meta, status: 'logged' };
+  /** Deliver one message. Returns true on success. Never throws. */
+  async deliver(to, msg, devLink) {
+    to = [].concat(to);
     if (!this.configured) {
-      // Development: never print secrets except to the local console so you can click invite/reset links.
-      console.log(`[email] → ${rec.to.join(', ')} | ${msg.subject}${meta.devLink ? `\n         link: ${meta.devLink}` : ''}`);
-      this.sent.push({ ...rec, text: msg.text }); if (this.sent.length > 200) this.sent.shift();
-      delete rec.devLink; return rec;
+      // No SMTP yet: print to the server log so the operator can still click invite/verify/reset links.
+      console.log(`[email] → ${to.join(', ')} | ${msg.subject}${devLink ? `\n         link: ${devLink}` : ''}`);
+      this.sent.push({ to, subject: msg.subject, text: msg.text, devLink, at: new Date().toISOString() });
+      if (this.sent.length > 200) this.sent.shift();
+      return true;
     }
-    try { await this.tx.sendMail({ from: this.from, to: rec.to, subject: msg.subject, text: msg.text, html: msg.html }); rec.status = 'sent'; }
-    catch (e) { rec.status = 'failed'; console.error('[email] failed:', e.code || e.message); }
-    delete rec.devLink; return rec;
+    try {
+      // One message per recipient: requesters never see each other's addresses.
+      for (const addr of to) await this.tx.sendMail({ from: this.from, to: addr, subject: msg.subject, text: msg.text, html: msg.html });
+      return true;
+    } catch (e) { console.error('[email] failed:', e.code || e.message); return false; }
   }
 }
 module.exports = { Mailer, ticketEmail, simpleEmail };

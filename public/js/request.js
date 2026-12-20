@@ -2,7 +2,7 @@
 // Requester experience: one button → contact → category → issue → type/record → where/when/urgency → review → submit.
 {
 const params = new URLSearchParams(location.search);
-const slug = (location.pathname.match(/^\/r\/([\w-]{1,80})/) || [])[1] || '';
+let slug = (location.pathname.match(/^\/r\/([\w-]{1,80})/) || [])[1] || '';
 const kiosk = params.get('kiosk') === '1';
 let ORG = null, CATS = {};
 
@@ -11,7 +11,8 @@ function show(id) { $$('.view').forEach(v => v.classList.toggle('on', v.id === i
 /* ---------------- wizard ---------------- */
 const W = {
   steps: ['contact', 'category', 'sub', 'details', 'where', 'review'], step: 0, d: {},
-  start() {
+  async start() {
+    if (!ORG && !(await Org.pick())) return;
     const me = kiosk ? {} : store.get('ihq.me', {});
     this.d = { name: me.name || '', email: me.email || '', phone: me.phone || '', remember: !kiosk && me.remember !== false,
       category: CATS[params.get('cat')] ? params.get('cat') : '', sub: '', method: 'type', description: '', transcript: '', audio: '', photo: '',
@@ -253,25 +254,64 @@ const Track = {
 };
 $('#trGo').addEventListener('click', () => Track.go());
 $('#trCode').addEventListener('keydown', e => { if (e.key === 'Enter') Track.go(); });
+addEventListener('hashchange', () => { if (location.pathname === '/track' && location.hash.length > 1) { $('#trCode').value = decodeURIComponent(location.hash.slice(1)); history.replaceState(null, '', '/track'); Track.go(); } });
+
+/* ---------------- organization: from the QR/link, a remembered choice, or a help code ---------------- */
+const Org = {
+  async load(sl) {
+    try { ORG = await api('public/org/' + encodeURIComponent(sl)); } catch { ORG = null; return false; }
+    slug = ORG.slug; CATS = Object.fromEntries(ORG.categories.map(c => [c.key, c]));
+    if (!kiosk) store.set('ihq.org', { slug: ORG.slug, name: ORG.name });
+    document.title = `${ORG.name} · I Need HQ`; $('#orgName').textContent = ORG.name; this.chip();
+    return true;
+  },
+  chip() {
+    const el = $('#locpill'); const loc = params.get('loc');
+    el.innerHTML = `${loc ? `<span class="locpill">📍 ${esc(loc)}</span><br>` : ''}${ORG && !location.pathname.startsWith('/r/') && !kiosk ? `<span class="orgchip">Reporting to <b>${esc(ORG.name)}</b><button type="button" id="chgOrg">change</button></span>` : ''}`;
+    $('#chgOrg')?.addEventListener('click', () => { store.del('ihq.org'); ORG = null; slug = ''; $('#orgName').textContent = ''; this.chip(); this.pick(); });
+  },
+  /** Ask for the organization's 6-character help code (printed on its QR posters). */
+  pick() {
+    return new Promise(done => {
+      modal(`<form id="orgForm" novalidate><div class="mh"><div><h2>Which organization?</h2><div class="muted small" style="margin-top:4px">Enter the 6-character help code from the QR sign in your building, or scan that QR code with your phone camera.</div></div><button type="button" class="x" data-close aria-label="Close">×</button></div>
+        <div class="mb"><label class="f" for="orgCode">Help code</label><input class="in bignum" id="orgCode" maxlength="7" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABC123">
+        <div class="err" id="orgErr" role="alert"></div></div>
+        <div class="mf"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn pri" id="orgGo">Continue</button></div></form>`);
+      const d = $('#dlg'), onClose = () => { d.removeEventListener('close', onClose); done(!!ORG); };
+      d.addEventListener('close', onClose);
+      setTimeout(() => $('#orgCode').focus(), 60);
+      $('#orgForm').addEventListener('submit', async e => {
+        e.preventDefault(); $('#orgErr').textContent = '';
+        const code = $('#orgCode').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (code.length !== 6) { $('#orgErr').textContent = 'Help codes have 6 letters and numbers.'; return; }
+        $('#orgGo').disabled = true;
+        try { const r = await api('public/code/' + code); if (await this.load(r.slug)) { if (!ORG.active) { closeModal(); show('v-closed'); return; } closeModal(); } }
+        catch (err) { $('#orgErr').textContent = err.message; }
+        finally { const b = $('#orgGo'); if (b) b.disabled = false; }
+      });
+    });
+  },
+};
 
 /* ---------------- boot ---------------- */
 (async () => {
   if (kiosk) $('#nav').hidden = true;
   if (location.pathname === '/track') {
-    $('#navTrack').classList.add('on'); $('#homeLink').href = '/';
+    $('#navTrack').classList.add('on');
     const code = decodeURIComponent(location.hash.slice(1));
     if (code) { $('#trCode').value = code; history.replaceState(null, '', '/track'); Track.go(); }
     show('v-track'); return;
   }
-  $('#navHelp').classList.add('on');
-  try { ORG = await api('public/org/' + slug); }
-  catch { $('#closedTitle').textContent = 'Help page not found'; $('#closedMsg').textContent = 'Check the link or QR code and try again.'; show('v-closed'); return; }
-  document.title = `${ORG.name} · I Need HQ`; $('#orgName').textContent = ORG.name;
-  if (!ORG.active) { show('v-closed'); return; }
-  CATS = Object.fromEntries(ORG.categories.map(c => [c.key, c]));
-  const loc = params.get('loc'); if (loc) $('#locpill').innerHTML = `<span class="locpill">📍 ${esc(loc)}</span>`;
-  $('#navHelp').addEventListener('click', e => { e.preventDefault(); show('v-home'); });
-  $('#homeLink').addEventListener('click', e => { e.preventDefault(); show('v-home'); });
+  // organization: /r/<slug> link or QR → ?org=<help code> → remembered on this device → asked when the button is pressed
+  const fromCode = (params.get('org') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!slug && fromCode.length === 6) { try { slug = (await api('public/code/' + fromCode)).slug; } catch {} }
+  if (!slug && !kiosk) slug = store.get('ihq.org', {}).slug || '';
+  if (slug && !(await Org.load(slug))) {
+    if (location.pathname.startsWith('/r/')) { $('#closedTitle').textContent = 'Help page not found'; $('#closedMsg').textContent = 'Check the link or QR code and try again.'; show('v-closed'); return; }
+    store.del('ihq.org'); slug = '';
+  }
+  if (ORG && !ORG.active) { show('v-closed'); return; }
+  if (!ORG) Org.chip();
   show('v-home');
 })();
 }

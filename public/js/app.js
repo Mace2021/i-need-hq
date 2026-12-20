@@ -20,14 +20,45 @@ async function call(path, opts) {
 function authView(kind, msg = '', extra = {}) {
   clearInterval(pollT); $('#nav').innerHTML = ''; $('#orgName').textContent = ''; $('#banner').innerHTML = '';
   const box = $('#authBox'); show('v-auth');
-  const head = (t, s) => `<img class="logo" src="/assets/logo.png" alt="I Need HQ"><div class="stepq">${t}</div><div class="stepsub">${s}</div>${msg ? `<div class="note" style="margin-top:12px">${esc(msg)}</div>` : ''}`;
+  const head = (t, s) => `<a href="/" aria-label="I Need HQ home"><img class="logo" src="/assets/logo.png" alt="I Need HQ"></a><div class="stepq">${t}</div><div class="stepsub">${s}</div>${msg ? `<div class="note" style="margin-top:12px">${esc(msg)}</div>` : ''}`;
+  const tabs = on => `<div class="authtabs" role="tablist"><button type="button" role="tab" data-t="login" class="${on === 'login' ? 'on' : ''}">Sign in</button><button type="button" role="tab" data-t="signup" class="${on === 'signup' ? 'on' : ''}">Create host account</button></div>`;
+  const bindTabs = () => $$('[data-t]', box).forEach(b => b.addEventListener('click', () => authView(b.dataset.t)));
+  if (kind === 'signup') {
+    box.innerHTML = head('Create a host account', 'For organizations that receive requests. You’ll be the owner and can invite your team after.') + tabs('signup') + `<form id="f" novalidate>
+      <label class="f" for="sOrg">Organization name</label><input class="in" id="sOrg" maxlength="80" autocomplete="organization" required>
+      <label class="f" for="sName">Your name</label><input class="in" id="sName" maxlength="80" autocomplete="name" required>
+      <label class="f" for="sEmail">Work email</label><input class="in" id="sEmail" type="email" maxlength="254" autocomplete="email" required>
+      <label class="f" for="sPw">Password</label><input class="in" id="sPw" type="password" minlength="12" maxlength="128" autocomplete="new-password" required>
+      <div class="small muted" style="margin-top:6px">At least 12 characters. A short phrase works well.</div>
+      <div class="hp" aria-hidden="true"><label>Website <input id="sHp" tabindex="-1" autocomplete="off"></label></div>
+      <div class="err" id="aErr" role="alert"></div><button class="btn pri block" id="sGo" style="margin-top:14px">Create account</button></form>
+      <p class="small muted" style="margin-top:12px">Free trial · one subscription per host · add team seats any time.</p>`;
+    bindTabs(); Pow.start('signup'); $('#sOrg').focus();
+    $('#f').addEventListener('submit', async e => {
+      e.preventDefault(); $('#aErr').textContent = '';
+      const body = { orgName: $('#sOrg').value.trim(), name: $('#sName').value.trim(), email: $('#sEmail').value.trim(), password: $('#sPw').value, website: $('#sHp').value };
+      if (body.orgName.length < 2 || body.name.length < 2) return ($('#aErr').textContent = 'Enter your organization and your name.');
+      if (!emailOk(body.email)) return ($('#aErr').textContent = 'Enter a valid email.');
+      if (body.password.length < 12) return ($('#aErr').textContent = 'Use at least 12 characters for your password.');
+      const btn = $('#sGo'); btn.disabled = true; btn.textContent = 'Creating…';
+      try { await api('auth/signup', { method: 'POST', body: { ...body, ...(await Pow.get()) } }); authView('checkEmail', '', { email: body.email }); }
+      catch (err) { $('#aErr').textContent = err.message; btn.disabled = false; btn.textContent = 'Create account'; Pow.start('signup'); }
+    });
+  }
+  if (kind === 'checkEmail') {
+    box.innerHTML = head('Check your email', `We sent a confirmation link to <b>${esc(extra.email)}</b>. Click it to activate your host account. The link works for 48 hours.`) + `
+      <div class="note" style="margin-top:14px">Didn’t get it? Check spam, or resend it.</div>
+      <div class="row" style="margin-top:14px"><button class="btn" id="resend">Resend email</button><button class="btn ghost" id="toLogin">Back to sign in</button></div>`;
+    $('#toLogin').addEventListener('click', () => authView('login'));
+    $('#resend').addEventListener('click', async () => { try { await api('auth/resend-verify', { method: 'POST', body: { email: extra.email } }); toast('If that account is waiting for confirmation, a new link is on its way.'); } catch (e) { toast(e.message); } });
+  }
   if (kind === 'login') {
-    box.innerHTML = head('Team sign in', 'For hosts and response team members.') + `<form id="f" novalidate>
+    box.innerHTML = head('Response team', 'Sign in to handle requests, or create an account for your organization.') + tabs('login') + `<form id="f" novalidate>
       <label class="f" for="aE">Email</label><input class="in" id="aE" type="email" autocomplete="username" maxlength="254" required>
       <label class="f" for="aP">Password</label><input class="in" id="aP" type="password" autocomplete="current-password" maxlength="200" required>
       <div class="err" id="aErr" role="alert"></div><button class="btn pri block" style="margin-top:14px">Sign in</button></form>
-      <div class="row" style="justify-content:space-between;margin-top:14px"><a href="#" id="forgot">Forgot password?</a><a href="/#signup">Create a host account</a></div>`;
-    $('#aE').focus();
+      <div class="row" style="justify-content:space-between;margin-top:14px"><a href="#" id="forgot">Forgot password?</a><a href="/">← Back to the I Need button</a></div>`;
+    bindTabs(); $('#aE').focus();
     $('#forgot').addEventListener('click', e => { e.preventDefault(); authView('forgot'); });
     $('#f').addEventListener('submit', async e => {
       e.preventDefault(); $('#aErr').textContent = '';
@@ -35,7 +66,10 @@ function authView(kind, msg = '', extra = {}) {
         const r = await api('auth/login', { method: 'POST', body: { email: $('#aE').value.trim(), password: $('#aP').value } });
         if (r.mfaRequired) return authView('mfa', '', { mfaToken: r.mfaToken });
         start();
-      } catch (err) { $('#aErr').textContent = err.message; $('#aP').value = ''; }
+      } catch (err) {
+        $('#aErr').textContent = err.message; $('#aP').value = '';
+        if (err.status === 403 && /confirm your email/i.test(err.message)) authView('checkEmail', '', { email: $('#aE').value.trim() });
+      }
     });
   }
   if (kind === 'mfa') {
@@ -78,7 +112,7 @@ function authView(kind, msg = '', extra = {}) {
 /* ============================ SHELL ============================ */
 async function start() {
   try { ME = await api('auth/me'); } catch { ME = null; }
-  if (!ME?.user) return authView('login');
+  if (!ME?.user) { ME = null; return authView(location.hash === '#signup' ? 'signup' : 'login'); }
   CAT = ME.catalog;
   $('#orgName').textContent = ME.org.name;
   const items = [['portal', 'Response portal'], ['qr', 'QR codes'], ...(isStaff() ? [['team', 'Team']] : []), ...(isOwner() ? [['billing', 'Billing']] : []), ['security', 'Security'], ...(isStaff() ? [['activity', 'Activity']] : [])];
@@ -90,6 +124,7 @@ async function start() {
 function banner() {
   const o = ME.org, s = o.subscription; let h = '';
   if (ME.mfaRequired && !ME.user.mfa) h = `<div class="note warn" style="margin-bottom:14px">🔐 Your host requires two-step verification for admins. Set it up under <a href="#security">Security</a>.</div>`;
+  else if (isStaff() && !ME.emailLive) h = `<div class="note warn" style="margin-bottom:14px">✉️ Email delivery isn’t switched on yet, so requesters and invited team members won’t receive emails. The server operator can turn it on with <b>sudo ihq-email</b>.</div>`;
   else if (!o.active) h = `<div class="note bad" style="margin-bottom:14px">This host’s subscription is inactive, so requests are paused. ${isOwner() ? 'Renew it under <a href="#billing">Billing</a>.' : 'Ask your host owner to renew it.'}</div>`;
   else if (s.status === 'trialing') { const d = Math.max(0, Math.ceil((new Date(s.trialEndsAt) - Date.now()) / 864e5)); h = `<div class="note" style="margin-bottom:14px">Free trial: ${d} day${d === 1 ? '' : 's'} left · ${o.seatsUsed} of ${s.seats} seats used.${isOwner() ? ' <a href="#billing">Start subscription</a>' : ''}</div>`; }
   $('#banner').innerHTML = h;
@@ -113,6 +148,7 @@ const Portal = {
     const myCats = ME.user.categories;
     $('#v-portal').innerHTML = `<div class="ptop"><h1>Response portal</h1><span class="muted small">Signed in as ${esc(ME.user.name)}</span></div>
       <div class="mycats">You handle: ${myCats.includes('*') || isStaff() ? '<span class="pill">All categories</span>' : myCats.map(c => `<span class="pill">${ICONS[c] || ''} ${esc(catLabel(c))}</span>`).join('')}</div>
+      <div id="gs"></div>
       <div class="stats" id="stats"></div>
       <div class="card actions">
         <button class="btn go" id="startBtn">▶ Start solving</button><button class="btn ok" id="doneBtn">✓ Done</button>
@@ -131,7 +167,21 @@ const Portal = {
     $$('#tabs .tab').forEach(b => b.addEventListener('click', () => { this.tab = b.dataset.s; $$('#tabs .tab').forEach(x => x.classList.toggle('on', x === b)); this.list(); }));
     this.refresh(); pollT = setInterval(() => this.refresh(), 15000);
   },
-  async refresh() { try { DB = await call('tickets'); this.stats(); this.list(); this.side(); } catch {} },
+  async refresh() { try { DB = await call('tickets'); this.stats(); this.list(); this.side(); this.getStarted(); } catch {} },
+  getStarted() {
+    const el = $('#gs'); if (!el) return;
+    if (!isStaff() || store.get('ihq.gs.hide.' + ME.org.id, false)) { el.innerHTML = ''; return; }
+    const o = ME.org, pub = `${location.origin}/r/${o.slug}`, hasTickets = DB.tickets.length > 0, hasTeam = o.seatsUsed > 1;
+    const step = (done, t, d) => `<li><span class="n ${done ? 'done' : ''}">${done ? '✓' : '•'}</span><div><b>${t}</b><div class="small muted">${d}</div></div></li>`;
+    el.innerHTML = `<div class="card pad" style="margin-bottom:16px"><div class="row" style="justify-content:space-between"><h3>Get started</h3><button class="btn sm ghost" id="gsHide">Hide</button></div>
+      <p class="small muted" style="margin:6px 0 0">Your help code is <span class="helpcode">${esc(o.code)}</span>. People can tap <b>I Need</b> at ${esc(location.host)} and enter it, or scan your QR codes.</p>
+      <ol class="steps" style="list-style:none;padding:0">
+        ${step(false, 'Print QR codes for your rooms', '<a href="#qr">Open QR codes</a>. Each one fills in the room automatically.')}
+        ${step(hasTeam, 'Invite your team and assign categories', '<a href="#team">Open Team</a>. Tech, Building, Cleaning and so on.')}
+        ${step(hasTickets, 'Try it yourself', `Open <a href="${esc(pub)}" target="_blank" rel="noopener">your help page</a>, report a test issue, then start and finish it here.`)}
+      </ol></div>`;
+    $('#gsHide').addEventListener('click', () => { store.set('ihq.gs.hide.' + ME.org.id, true); el.innerHTML = ''; });
+  },
   slaLeft: t => new Date(t.createdAt).getTime() + URG[t.urgency].sla * 3600e3 - Date.now(),
   stats() {
     const T = DB.tickets, today = new Date().toDateString(), done = T.filter(t => t.status === 'complete');
@@ -223,7 +273,7 @@ const QR = {
     const pub = `${location.origin}/r/${ME.org.slug}`;
     $('#v-qr').innerHTML = `<div class="card pad noprint"><div class="stepq">QR codes for your rooms</div>
       <div class="stepsub">Print one for each room. Scanning it opens your help page with the location filled in.</div>
-      <div class="note" style="margin-top:12px">Your public help page: <b>${esc(pub)}</b> <button class="btn sm" id="cpPub">Copy</button></div>
+      <div class="note" style="margin-top:12px">Your help code: <span class="helpcode">${esc(ME.org.code)}</span> &nbsp;·&nbsp; Your help page: <b>${esc(pub)}</b> <button class="btn sm" id="cpPub">Copy link</button></div>
       <label class="f" for="qrLocs">Locations, one per line</label><textarea class="in" id="qrLocs" maxlength="4000">${esc(store.get('ihq.qrlocs', 'Office #22\nConference Room B\n2nd Floor Restroom\nFront Lobby'))}</textarea>
       <label class="f" for="qrCat">Pre-select a category (optional)</label><select class="in" id="qrCat"><option value="">None</option>${ME.org.categories.map(k => `<option value="${esc(k)}">${esc(catLabel(k))}</option>`).join('')}</select>
       <div class="row" style="margin-top:14px"><button class="btn pri" id="qrGo">Generate codes</button><button class="btn" id="qrPrint">🖨 Print</button><button class="btn" id="kiosk">🖥 Copy lobby-tablet (kiosk) link</button></div></div>
@@ -242,7 +292,7 @@ const QR = {
         const r = await call(`qr?loc=${encodeURIComponent(l)}&cat=${encodeURIComponent(cat)}`);
         const c = document.createElement('div'); c.className = 'card qrcard';
         // the SVG is generated by our own server from our own URL
-        c.innerHTML = `<img src="/assets/logo.png" alt="I Need HQ"><div class="qr">${r.svg}</div><h4>${esc(l)}</h4><p>Need help here? Scan to report a problem${cat ? ' · ' + esc(catLabel(cat)) : ''}.</p>`;
+        c.innerHTML = `<img src="/assets/logo.png" alt="I Need HQ"><div class="qr">${r.svg}</div><h4>${esc(l)}</h4><p>Need help here? Scan to report a problem${cat ? ' · ' + esc(catLabel(cat)) : ''}.</p><p>No camera? Go to <b>${esc(location.host)}</b> and enter code <b>${esc(ME.org.code)}</b></p>`;
         out.appendChild(c);
       } catch (e) { toast(e.message); break; }
     }
@@ -276,7 +326,7 @@ const Team = {
         ${T.members.map(m => `<tr><td><b>${esc(m.name)}</b><br><span class="small muted">${esc(m.email)}</span></td><td><span class="pill">${esc(m.role)}</span></td>
           <td>${m.categories.map(c => `<span class="pill" style="margin:2px">${ICONS[c] || ''} ${esc(catLabel(c))}</span>`).join('')}</td>
           <td><span class="pill ${esc(m.status)}">${esc(m.status)}</span></td><td>${m.mfa ? '✅' : '—'}</td><td class="small">${m.lastLoginAt ? ago(m.lastLoginAt) : '—'}</td>
-          <td>${m.role !== 'owner' && m.id !== ME.user.id ? `<button class="btn sm" data-edit="${esc(m.id)}">Edit</button>` : ''}</td></tr>`).join('')}</tbody></table></div></div>`;
+          <td>${m.status === 'invited' ? `<button class="btn sm" data-resend="${esc(m.id)}">Resend</button> ` : ''}${m.role !== 'owner' && m.id !== ME.user.id ? `<button class="btn sm" data-edit="${esc(m.id)}">Edit</button>` : ''}</td></tr>`).join('')}</tbody></table></div></div>`;
     $('#saveCats').addEventListener('click', async () => { const c = picked('orgcat'); if (!c.length) return toast('Keep at least one category on.'); try { ME.org = await call('org', { method: 'PATCH', body: { categories: c } }); toast('Help page updated'); } catch (e) { toast(e.message); } });
     $('#invForm').addEventListener('submit', async e => {
       e.preventDefault(); $('#iErr').textContent = '';
@@ -284,6 +334,7 @@ const Team = {
       try { await call('team', { method: 'POST', body: { name: $('#iN').value.trim(), email: $('#iE').value.trim(), role: $('#iR').value, categories: cats } }); toast('Invite sent'); ME = await api('auth/me'); banner(); this.open(); }
       catch (err) { $('#iErr').textContent = err.message; }
     });
+    $$('[data-resend]').forEach(b => b.addEventListener('click', async () => { try { await call(`team/${b.dataset.resend}/resend`, { method: 'POST', body: {} }); toast('Invite sent again'); } catch (e) { toast(e.message); } }));
     $$('[data-edit]').forEach(b => b.addEventListener('click', () => this.edit(T.members.find(m => m.id === b.dataset.edit))));
   },
   edit(m) {
@@ -310,7 +361,7 @@ const Billing = {
         <dl class="kv"><dt>Status</dt><dd><span class="pill ${B.active ? 'active' : 'disabled'}">${esc(s.status)}</span></dd>
           ${s.status === 'trialing' ? `<dt>Trial ends</dt><dd>${fmt(s.trialEndsAt)}</dd>` : ''}${s.currentPeriodEnd ? `<dt>Renews</dt><dd>${fmt(s.currentPeriodEnd)}</dd>` : ''}
           <dt>Seats</dt><dd>${B.seatsUsed} used of ${s.seats}</dd></dl>
-        <div class="row" style="margin-top:16px">${!paid ? '<button class="btn pri" id="bStart">Start subscription</button>' : ''}${paid && B.mode === 'stripe' ? '<button class="btn" id="bPortal">Manage billing &amp; invoices</button>' : ''}</div>
+        <div class="row" style="margin-top:16px">${!paid && (B.mode !== 'stripe' || B.stripeReady) ? '<button class="btn pri" id="bStart">Start subscription</button>' : ''}${!paid && B.mode === 'stripe' && !B.stripeReady ? '<p class="note small">Online payment is coming soon. Your trial keeps working, and support can extend it if you need more time.</p>' : ''}${paid && B.mode === 'stripe' ? '<button class="btn" id="bPortal">Manage billing &amp; invoices</button>' : ''}</div>
         ${B.mode === 'dev' ? '<p class="note warn small" style="margin-top:14px">Development billing mode: no payment is taken. Set the STRIPE_* keys before going live.</p>' : ''}</div>
       <div class="card pad"><h3>Team seats</h3><p class="small muted">Add seats to invite more responders. You can’t go below the ${B.seatsUsed} seats in use.</p>
         <div class="row" style="margin-top:10px"><button class="btn" id="sMinus" aria-label="Fewer seats">−</button><input class="in bignum" id="sN" type="number" min="${B.seatsUsed}" max="500" value="${s.seats}" style="width:120px"><button class="btn" id="sPlus" aria-label="More seats">+</button></div>
@@ -371,16 +422,18 @@ const Activity = {
 };
 
 /* ============================ BOOT ============================ */
-(async () => {
+async function handleLink() {
   // one-time links arrive in the URL fragment (never sent to servers or logs); read then strip them
   const m = location.hash.match(/^#(verify|invite|reset)=([\w-]{20,100})$/);
-  if (m) {
+  if (!m) return false;
+  {
     history.replaceState(null, '', '/app');
     const [, kind, token] = m;
     if (kind === 'verify') { try { await api('auth/verify', { method: 'POST', body: { token } }); toast('Email confirmed. Welcome!'); return start(); } catch (e) { return authView('login', e.message); } }
     if (kind === 'reset') return authView('reset', '', { token });
     if (kind === 'invite') { try { const i = await api('auth/invite-info?token=' + encodeURIComponent(token)); return authView('invite', '', { token, ...i }); } catch (e) { return authView('login', e.message); } }
   }
-  start();
-})();
+}
+addEventListener('hashchange', () => { if (/^#(verify|invite|reset)=/.test(location.hash)) handleLink(); });
+(async () => { if ((await handleLink()) === false) start(); })();
 }
