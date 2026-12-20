@@ -84,7 +84,9 @@ Copy `.env.example` to `.env`, then run `node --env-file=.env server/server.js`.
 See **docs/SECURITY.md** for the full launch checklist.
 
 ## Production: Oracle Cloud (Always Free) — live at https://ineedhq.com
-- **Deploy / update:** in OCI Cloud Shell → `cd ~/i-need-hq && git pull && bash deploy/oracle/provision-oci.sh` (reuses the server, keeps its secrets).
+- **Updates are automatic:** the server checks GitHub every minute. A new commit on `main` is downloaded, must pass the security tests on the server, is backed up, swapped in and health-checked — and rolled back by itself if it doesn't start. Pushes go live in about 1–2 minutes. History: `sudo journalctl -t ihq-autodeploy`. Update right now / retry a failed version: `sudo ihq-autodeploy --retry`.
+- **Fresh server / rebuild:** in OCI Cloud Shell → `cd ~/i-need-hq && git pull && bash deploy/oracle/provision-oci.sh` (reuses the server, keeps its secrets).
+- **Pages always fresh:** HTML, scripts and styles are sent with `Cache-Control: no-cache`, so browsers pick up a new version on the next page load.
 - **Server:** Ubuntu 24.04, Caddy (automatic HTTPS) → Node on 127.0.0.1:3000, systemd-hardened service, iptables + fail2ban, unattended security updates, nightly backups in `/var/backups/i-need-hq` (14 days).
 - **Secrets** live only on the server in `/etc/i-need-hq.env` (generated there). Back up `DATA_KEY` in a password manager: without it the data can't be decrypted.
 - **Logs:** `ssh -i ~/.ssh/ihq ubuntu@<server-ip> sudo journalctl -u i-need-hq -n 100`

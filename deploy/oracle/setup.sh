@@ -44,13 +44,15 @@ id ihq >/dev/null 2>&1 || useradd --system --home "$APP" --shell /usr/sbin/nolog
 install -d -m 700 -o ihq -g ihq "$DATA"
 install -d -m 700 /etc/i-need-hq
 
+# Read-only GitHub deploy key: lets this server pull updates by itself (see ihq-autodeploy below).
+if [ ! -f "$KEYF" ]; then ssh-keygen -q -t ed25519 -N '' -C "ihq-server-readonly" -f "$KEYF"; fi
+export GIT_SSH_COMMAND="ssh -i $KEYF -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
+
 if [ -n "${IHQ_SRC:-}" ] && [ -d "$IHQ_SRC" ]; then
   say "Install the app from the uploaded copy"
-  rm -rf "$APP.new" && cp -a "$IHQ_SRC" "$APP.new" && rm -rf "$APP" && mv "$APP.new" "$APP"
+  if [ "$(readlink -f "$IHQ_SRC")" != "$APP" ]; then rm -rf "$APP.new" && cp -a "$IHQ_SRC" "$APP.new" && rm -rf "$APP" && mv "$APP.new" "$APP"; fi
+  [ -n "${IHQ_SHA:-}" ] && echo "$IHQ_SHA" > /etc/i-need-hq/deployed
 else
-  say "Read-only GitHub deploy key"
-  if [ ! -f "$KEYF" ]; then ssh-keygen -q -t ed25519 -N '' -C "ihq-server-readonly" -f "$KEYF"; fi
-  export GIT_SSH_COMMAND="ssh -i $KEYF -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
   if ! git ls-remote "$REPO" >/dev/null 2>&1; then
     echo; echo "Add this key to GitHub → Mace2021/i-need-hq → Settings → Deploy keys (read-only):"; echo
     cat "$KEYF.pub"; echo; echo "Then run this same command again."; exit 2
@@ -166,6 +168,29 @@ WantedBy=timers.target
 EOF
 systemctl daemon-reload && systemctl enable --now ihq-backup.timer >/dev/null
 
+say "Automatic updates from GitHub (checks every minute)"
+install -m 755 "$APP/deploy/oracle/autodeploy.sh" /usr/local/bin/ihq-autodeploy
+cat > /etc/systemd/system/ihq-autodeploy.service <<'EOF'
+[Unit]
+Description=I Need HQ automatic update
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ihq-autodeploy
+TimeoutStartSec=900
+EOF
+cat > /etc/systemd/system/ihq-autodeploy.timer <<'EOF'
+[Unit]
+Description=Check GitHub for I Need HQ updates every minute
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=60s
+AccuracySec=5s
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload && systemctl enable --now ihq-autodeploy.timer >/dev/null
+
 say "Operator tools: ihq-email, ihq-admin"
 cat > /usr/local/bin/ihq-admin <<'EOF2'
 #!/usr/bin/env bash
@@ -215,3 +240,5 @@ echo "HTTPS turns on automatically a few minutes after DNS points here."
 [ "${FIRST_RUN:-0}" = 1 ] && echo "IMPORTANT: back up your encryption key now:  sudo grep DATA_KEY $ENVF   (store it in a password manager)"
 echo "Set up email:      sudo ihq-email"
 echo "Manage hosts:      sudo ihq-admin hosts"
+if git ls-remote "$REPO" >/dev/null 2>&1; then echo "Auto-update:       ON ✅ (pushes to main go live within ~2 minutes)"
+else echo "Auto-update:       needs this read-only key added to GitHub → Mace2021/i-need-hq → Settings → Deploy keys:"; echo "AUTODEPLOY_KEY: $(cat "$KEYF.pub")"; fi
