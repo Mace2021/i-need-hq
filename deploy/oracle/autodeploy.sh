@@ -41,6 +41,7 @@ for i in $(seq 1 20); do curl -fsS http://127.0.0.1:3000/healthz >/dev/null 2>&1
 if curl -fsS http://127.0.0.1:3000/healthz >/dev/null 2>&1; then
   echo "$NEW" > "$DONE"; rm -f "$BAD"
   log "Deployed ${NEW:0:7} ✅"
+  install -m 755 "$APP/deploy/oracle/autodeploy.sh" /usr/local/bin/ihq-autodeploy   # keep this updater itself current
   # Server-setup files changed? (Caddy, systemd, tools) — those need: sudo bash /opt/i-need-hq/deploy/oracle/setup.sh
   if [ -d "$PREV" ] && ! cmp -s "$PREV/deploy/oracle/setup.sh" "$APP/deploy/oracle/setup.sh"; then
     log "Note: setup.sh changed in this version — re-running it to apply server settings"
