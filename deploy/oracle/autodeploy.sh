@@ -14,7 +14,15 @@ export GIT_SSH_COMMAND="ssh -i $ETC/deploy_key -o IdentitiesOnly=yes -o StrictHo
 export NODE_OPTIONS=--dns-result-order=ipv4first
 log() { echo "$*"; [ -t 1 ] && logger -t ihq-autodeploy "$*" || true; }   # under systemd, stdout already goes to the journal
 
-NEW=$(git ls-remote "$REPO" refs/heads/main 2>/dev/null | cut -f1) || true
+NEW=""
+for try in 1 2 3; do   # GitHub's SSH occasionally drops a connection — retry quickly instead of waiting a minute
+  NEW=$(git ls-remote "$REPO" refs/heads/main 2>/tmp/ihq-lsremote.err | cut -f1) || true
+  [ -n "$NEW" ] && break; sleep 4
+done
+if [ -z "$NEW" ]; then
+  n=$(( $(cat /run/ihq-gh-fail 2>/dev/null || echo 0) + 1 )); echo $n > /run/ihq-gh-fail
+  [ $((n % 15)) = 0 ] && log "Can't reach GitHub for ${n} minutes: $(tail -1 /tmp/ihq-lsremote.err)"
+else rm -f /run/ihq-gh-fail; fi
 [ -n "$NEW" ] || { [ "${1:-}" = "-v" ] && echo "Can't reach GitHub with the deploy key (is it added?)"; exit 0; }
 [ "$NEW" = "$(cat "$DONE" 2>/dev/null)" ] && { [ "${1:-}" = "-v" ] && echo "Already up to date (${NEW:0:7})"; exit 0; }
 [ "$NEW" = "$(cat "$BAD" 2>/dev/null)" ] && [ "${1:-}" != "--retry" ] && exit 0   # don't retry a broken commit every minute
