@@ -1,0 +1,22 @@
+{
+  "name": "i-need-hq",
+  "version": "1.0.0",
+  "description": "I Need HQ — one-button help requests for any team",
+  "main": "server/server.js",
+  "scripts": {
+    "start": "node server/server.js",
+    "dev": "node --watch server/server.js",
+    "test": "node --test server/test/security.test.js",
+    "audit": "npm audit --omit=dev"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "nodemailer": "^10.6.8",
+    "qrcode": "^1.5.4"
+  },
+  "license": "UNLICENSED",
+  "private": true
+}

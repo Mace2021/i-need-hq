@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>I Need HQ — Get help</title>
+<link rel="icon" href="/assets/favicon.png">
+<link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#" id="homeLink" aria-label="I Need HQ"><img src="/assets/logo.png" alt="I Need HQ"></a>
+  <span class="orgname" id="orgName"></span>
+  <nav id="nav"><a href="#" id="navHelp">Get help</a><a href="/track" id="navTrack">Track a ticket</a></nav>
+</header>
+<main>
+  <section class="view" id="v-home">
+    <div class="hero">
+      <h1 style="font-size:clamp(30px,5vw,44px)">Something not working?</h1>
+      <p>Tap the button, tell us what’s wrong, and the right team gets it right away. You’ll get an email at every step.</p>
+      <button class="bigbtn" id="bigbtn">I Need<small>Tap to report</small></button>
+      <div id="locpill"></div>
+    </div>
+  </section>
+
+  <section class="view" id="v-closed">
+    <div class="wiz card pad" style="text-align:center"><div class="stepq" id="closedTitle">This help page is unavailable</div><p class="muted" id="closedMsg">Please contact your organization another way for now.</p></div>
+  </section>
+
+  <section class="view" id="v-wizard">
+    <div class="wiz">
+      <div class="prog"><b id="progbar"></b></div>
+      <form class="card" id="wizForm" novalidate>
+        <div class="pad" id="wizbody"></div>
+        <div class="hp" aria-hidden="true"><label>Website <input name="website" id="hpField" tabindex="-1" autocomplete="off"></label></div>
+        <div class="foot"><button type="button" class="btn ghost" id="wback">← Back</button><button type="submit" class="btn pri" id="wnext">Next →</button></div>
+      </form>
+    </div>
+  </section>
+
+  <section class="view" id="v-done"><div class="wiz card pad" style="text-align:center" id="donebody"></div></section>
+
+  <section class="view" id="v-track">
+    <div class="wiz card pad">
+      <div class="stepq">Track your ticket</div>
+      <div class="stepsub">Enter the tracking code from your confirmation email.</div>
+      <label class="f" for="trCode">Tracking code</label>
+      <input class="in" id="trCode" placeholder="XXXX-XXXX-XXXX" autocapitalize="characters" autocomplete="off" spellcheck="false" style="font-family:ui-monospace,Menlo,monospace;letter-spacing:.08em">
+      <div class="err" id="trErr" role="alert"></div>
+      <button class="btn pri block" id="trGo" style="margin-top:14px">Check status</button>
+      <div id="trOut"></div>
+    </div>
+  </section>
+</main>
+<dialog id="dlg"><div id="dlgIn"></div></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="/js/common.js"></script>
+<script src="/js/request.js"></script>
+</body>
+</html>

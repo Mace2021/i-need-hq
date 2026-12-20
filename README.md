@@ -1,0 +1,69 @@
+# I Need HQ
+
+**One button to get help, for any team in any industry.**
+Hosts (organizations) subscribe once, add team members as seats, and assign each member categories (Tech, Building…). Requesters scan a QR code, tap one button, type or record the problem, and get an email at every step: **Received → In progress → Complete**.
+
+```
+INeed/
+├── public/
+│   ├── index.html          landing page + host sign-up
+│   ├── request.html        requester page (/r/<host>) and ticket tracking (/track)
+│   ├── app.html            team app: portal, QR codes, team, billing, security, activity
+│   ├── js/                 all scripts are separate files (strict Content-Security-Policy)
+│   ├── css/app.css
+│   └── assets/             logo, icon
+├── server/
+│   ├── app.js              API: auth, tickets, team, QR, billing, audit
+│   ├── security.js         scrypt, AES-256-GCM, TOTP, proof-of-work, rate limits, headers, upload checks
+│   ├── store.js            encrypted data store + tamper-evident audit log
+│   ├── billing.js          Stripe: one subscription per host, seats = quantity, signed webhooks
+│   ├── mailer.js           all emails (requester updates, team alerts, invites, resets)
+│   ├── config.js           settings + production safety checks
+│   └── test/security.test.js
+├── docs/SECURITY.md        threat model, standards mapping, launch checklist
+└── docs/FEASIBILITY.md     market research, pricing, roadmap
+```
+
+## Run it locally
+
+```bash
+cd INeed
+npm install
+npm test          # 12 security + flow tests
+npm start         # → http://localhost:3000
+```
+
+1. Open **http://localhost:3000** and create a host account.
+2. Without email set up, the **confirmation link prints in the terminal**. Open it to activate.
+3. You land in the **Response portal**. Visit **Team** to invite members and assign categories (invite links also print in the terminal), and **QR codes** to print room codes.
+4. Your public help page is `http://localhost:3000/r/<your-host-link>` (shown on the QR codes tab).
+
+## Who can see what
+
+| | Portal | QR codes | Team | Billing | Activity |
+|---|---|---|---|---|---|
+| Owner | all categories | ✅ | ✅ | ✅ | ✅ |
+| Admin | all categories | ✅ | ✅ | — | ✅ |
+| Responder | **assigned categories only** | ✅ | — | — | — |
+| Public | — | — | — | — | — |
+
+Requesters never need an account. They track tickets with a private 12-character code.
+
+## Configuration
+
+Copy `.env.example` to `.env`, then run `node --env-file=.env server/server.js`. The key settings:
+
+| Setting | Why |
+|---|---|
+| `NODE_ENV=production` | Turns on Secure cookies, HSTS, and refuses to start with weak settings |
+| `DATA_KEY`, `APP_SECRET` | Encryption and signing keys (generate random 32-byte values) |
+| `APP_URL` | Your https:// address (used in email links and QR codes) |
+| `SMTP_*`, `MAIL_FROM` | Real email delivery |
+| `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET` | Billing: create a **per-seat recurring price** in Stripe; point a webhook at `/api/billing/webhook` with `checkout.session.completed`, `customer.subscription.*` and `invoice.payment_failed` |
+| `REQUIRE_MFA_FOR_ADMINS=1` | Forces two-step verification for owners and admins |
+| `TRIAL_DAYS`, `TRIAL_SEATS` | Free trial length and seats |
+
+See **docs/SECURITY.md** for the full launch checklist.
+
+## Microphone & camera
+Recording asks first: I Need HQ explains why it needs the mic, then the browser asks for permission. If permission is blocked, the page shows how to re-enable it, and typing always works. The mic turns off as soon as recording stops. Recording requires HTTPS (or localhost).

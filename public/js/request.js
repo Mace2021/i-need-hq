@@ -1,0 +1,277 @@
+'use strict';
+// Requester experience: one button → contact → category → issue → type/record → where/when/urgency → review → submit.
+{
+const params = new URLSearchParams(location.search);
+const slug = (location.pathname.match(/^\/r\/([\w-]{1,80})/) || [])[1] || '';
+const kiosk = params.get('kiosk') === '1';
+let ORG = null, CATS = {};
+
+function show(id) { $$('.view').forEach(v => v.classList.toggle('on', v.id === id)); window.scrollTo(0, 0); }
+
+/* ---------------- wizard ---------------- */
+const W = {
+  steps: ['contact', 'category', 'sub', 'details', 'where', 'review'], step: 0, d: {},
+  start() {
+    const me = kiosk ? {} : store.get('ihq.me', {});
+    this.d = { name: me.name || '', email: me.email || '', phone: me.phone || '', remember: !kiosk && me.remember !== false,
+      category: CATS[params.get('cat')] ? params.get('cat') : '', sub: '', method: 'type', description: '', transcript: '', audio: '', photo: '',
+      location: params.get('loc') || '', started: 'Just now', urgency: 'medium' };
+    this.step = this.d.name && emailOk(this.d.email) ? (this.d.category ? 2 : 1) : 0;
+    this.remembered = this.step > 0;
+    Pow.start('ticket:' + ORG.id);   // anti-bot check runs quietly in the background
+    show('v-wizard'); this.render();
+  },
+  render() {
+    const s = this.steps[this.step], d = this.d, b = $('#wizbody');
+    $('#progbar').style.width = ((this.step + 1) / this.steps.length * 100) + '%';
+    $('#wnext').textContent = s === 'review' ? 'Submit ticket ✓' : 'Next →';
+    $('#wnext').className = 'btn ' + (s === 'review' ? 'go' : 'pri');
+    $('#wnext').hidden = s === 'category' || s === 'sub';
+    let h = '';
+    if (s === 'contact') h = `<div class="stepq">First, who are you?</div><div class="stepsub">So we can send you updates.</div>
+      <label class="f" for="fn">Full name</label><input class="in" id="fn" autocomplete="name" maxlength="80" value="${esc(d.name)}">
+      <label class="f" for="fe">Email</label><input class="in" id="fe" type="email" autocomplete="email" maxlength="254" value="${esc(d.email)}">
+      <label class="f" for="fp">Phone <span class="muted">(optional)</span></label><input class="in" id="fp" type="tel" autocomplete="tel" maxlength="30" value="${esc(d.phone)}">
+      ${kiosk ? '' : `<label class="row small" style="margin-top:12px;font-weight:600"><input type="checkbox" id="frem" ${d.remember ? 'checked' : ''} style="width:18px;height:18px"> Remember me on this device</label>`}
+      <div class="err" id="ferr" role="alert"></div>`;
+    if (s === 'category') h = `<div class="stepq">What kind of issue?</div>${this.remembered ? `<div class="stepsub">Reporting as <b>${esc(d.name)}</b> · <a href="#" id="notme">not you?</a></div>` : '<div class="stepsub">Pick the closest match.</div>'}
+      <div class="grid">${Object.entries(CATS).map(([k, c]) => `<button type="button" class="tile ${d.category === k ? 'on' : ''}" data-cat="${esc(k)}"><span class="ic">${ICONS[k] || '•'}</span>${esc(c.label)}</button>`).join('')}</div>`;
+    if (s === 'sub') { const c = CATS[d.category];
+      h = `<div class="stepq">${ICONS[d.category] || ''} ${esc(c.label)}: what exactly?</div><div class="chips" style="margin-top:16px">${c.subs.map(x => `<button type="button" class="chip ${d.sub === x ? 'on' : ''}" data-sub="${esc(x)}">${esc(x)}</button>`).join('')}</div>`; }
+    if (s === 'details') h = `<div class="stepq">Tell us what’s happening</div><div class="stepsub">${esc(CATS[d.category].label)} › <b>${esc(d.sub)}</b></div>
+      <div class="seg"><button type="button" class="tile ${d.method === 'type' ? 'on' : ''}" data-m="type"><span class="ic">⌨️</span>Type it</button>
+      <button type="button" class="tile ${d.method === 'record' ? 'on' : ''}" data-m="record"><span class="ic">🎙</span>Record it</button></div>
+      <div id="mbox"></div>
+      <label class="f">Add a photo <span class="muted">(optional)</span></label>
+      <div class="photo">${d.photo ? `<img src="${esc(d.photo)}" alt="Attached photo"><button type="button" class="btn sm" id="rmphoto">Remove</button>` : `<label class="btn sm">📷 Take or choose photo<input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" id="photoIn" hidden></label>`}</div>
+      <div class="err" id="ferr" role="alert"></div>`;
+    if (s === 'where') h = `<div class="stepq">Where, when, and how urgent?</div>
+      <label class="f" for="floc">Location</label><input class="in" id="floc" maxlength="120" value="${esc(d.location)}" placeholder="e.g. Office #22, 3rd floor">
+      <label class="f">When did it start?</label><div class="chips">${WHEN.map(w => `<button type="button" class="chip ${d.started === w ? 'on' : ''}" data-when="${w}">${w}</button>`).join('')}</div>
+      <label class="f">Urgency</label><div class="urg">${Object.entries(URG).map(([k, u]) => `<button type="button" class="${k} ${d.urgency === k ? 'on' : ''}" data-u="${k}">${u.label}<small>${u.hint}</small></button>`).join('')}</div>
+      <div class="err" id="ferr" role="alert"></div><div id="dupbox"></div>`;
+    if (s === 'review') { const c = CATS[d.category];
+      h = `<div class="stepq">Look good?</div><div class="stepsub">Tap a line to change it.</div>
+      <dl class="review">
+        <dt>You</dt><dd data-go="0">${esc(d.name)} · ${esc(d.email)}${d.phone ? ' · ' + esc(d.phone) : ''}</dd>
+        <dt>Issue</dt><dd data-go="1">${ICONS[d.category] || ''} ${esc(c.label)} › ${esc(d.sub)}</dd>
+        <dt>Details</dt><dd data-go="3">${d.method === 'record' ? `🎙 Voice note${d.transcript ? `<br><span class="muted">“${esc(d.transcript)}”</span>` : ''}` : esc(d.description)}${d.photo ? '<br>📷 Photo attached' : ''}</dd>
+        <dt>Location</dt><dd data-go="4">${esc(d.location)}</dd><dt>Started</dt><dd data-go="4">${esc(d.started)}</dd>
+        <dt>Urgency</dt><dd data-go="4"><span class="pill ${d.urgency}">${URG[d.urgency].label}</span></dd></dl>
+      ${d.urgency === 'high' && d.category === 'safety' ? '<p class="note bad" style="margin-top:16px">If anyone is in danger, call emergency services now. This form is not monitored around the clock.</p>' : ''}
+      <div class="err" id="ferr" role="alert"></div>`; }
+    b.innerHTML = h; this.bind(s);
+  },
+  bind(s) {
+    const d = this.d, b = $('#wizbody');
+    if (s === 'contact') setTimeout(() => $('#fn').focus(), 50);
+    $$('[data-cat]', b).forEach(el => el.addEventListener('click', () => { if (d.category !== el.dataset.cat) d.sub = ''; d.category = el.dataset.cat; this.go(1); }));
+    $$('[data-sub]', b).forEach(el => el.addEventListener('click', () => { d.sub = el.dataset.sub; this.go(1); }));
+    $$('[data-m]', b).forEach(el => el.addEventListener('click', () => { this.saveDetails(); if (el.dataset.m === 'record') Mic.choose(); else { d.method = 'type'; this.render(); } }));
+    $$('[data-when]', b).forEach(el => el.addEventListener('click', () => { d.location = $('#floc').value; d.started = el.dataset.when; this.render(); }));
+    $$('[data-u]', b).forEach(el => el.addEventListener('click', () => { d.location = $('#floc').value; d.urgency = el.dataset.u; this.render(); }));
+    $$('[data-go]', b).forEach(el => el.addEventListener('click', () => { this.step = +el.dataset.go; this.render(); }));
+    $('#notme')?.addEventListener('click', e => { e.preventDefault(); store.del('ihq.me'); Object.assign(d, { name: '', email: '', phone: '' }); this.step = 0; this.remembered = false; this.render(); });
+    if (s === 'details') {
+      this.renderMethod();
+      $('#photoIn')?.addEventListener('change', e => this.loadPhoto(e.target.files[0]));
+      $('#rmphoto')?.addEventListener('click', () => { this.saveDetails(); d.photo = ''; this.render(); });
+    }
+    if (s === 'where') { const f = $('#floc'); f.addEventListener('input', () => { d.location = f.value; }); f.addEventListener('blur', () => this.checkDup()); if (!d.location) setTimeout(() => f.focus(), 50); this.checkDup(); }
+  },
+  renderMethod() {
+    const d = this.d, box = $('#mbox'); if (!box) return;
+    if (d.method === 'type') { box.innerHTML = `<label class="f" for="fdesc">Describe the problem</label><textarea class="in" id="fdesc" maxlength="3000" placeholder="e.g. The Wi-Fi keeps dropping every few minutes.">${esc(d.description)}</textarea>`; return; }
+    box.innerHTML = `<div class="rec"><button type="button" class="recbtn ${Mic.on ? 'live' : ''}" id="recb" aria-label="${Mic.on ? 'Stop recording' : 'Start recording'}">${Mic.on ? '■' : '●'}</button>
+      <div style="flex:1"><b id="rect">${Mic.on ? 'Recording… tap to stop' : d.audio ? 'Voice note recorded ✓' : 'Tap the red button to record'}</b>
+      <div class="muted small" id="recs">${d.audio ? 'Tap again to re-record.' : 'Up to 2 minutes. The microphone is only on while recording.'}</div>
+      ${d.audio ? `<audio controls src="${esc(d.audio)}" style="width:100%;margin-top:8px;height:36px"></audio>` : ''}</div></div>
+      <label class="f" for="ftr">Transcript or notes <span class="muted">(you can edit this)</span></label>
+      <textarea class="in" id="ftr" style="min-height:80px" maxlength="3000">${esc(d.transcript)}</textarea>`;
+    $('#recb').addEventListener('click', () => Mic.toggle());
+  },
+  saveDetails() { const a = $('#fdesc'); if (a) this.d.description = a.value.trim(); const t = $('#ftr'); if (t) this.d.transcript = t.value.trim(); },
+  loadPhoto(file) {
+    if (!file) return; this.saveDetails();
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return toast('Please choose a JPG, PNG, or WebP photo.');
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => { // re-encode in the browser: strips location/EXIF data and keeps uploads small
+      const k = Math.min(1, 1280 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); this.d.photo = c.toDataURL('image/jpeg', 0.72); URL.revokeObjectURL(url); this.render(); };
+    img.onerror = () => toast('That photo couldn’t be read.');
+    img.src = url;
+  },
+  async checkDup() {
+    const d = this.d; if (!d.location.trim()) return;
+    try {
+      const list = await api(`public/org/${slug}/duplicates?sub=${encodeURIComponent(d.sub)}&location=${encodeURIComponent(d.location)}`), box = $('#dupbox');
+      if (!box) return;
+      if (!list.length) { box.innerHTML = ''; return; }
+      const t = list[0];
+      box.innerHTML = `<div class="note warn" style="margin-top:16px">👀 <b>${esc(t.id)}</b> already reports <b>${esc(t.sub)}</b> at <b>${esc(t.location)}</b> (${t.status === 'progress' ? 'being worked on' : 'waiting'}, ${ago(t.createdAt)}).
+        <div class="row" style="margin-top:10px"><button type="button" class="btn sm pri" id="follow">Just follow that ticket</button><span class="small">or continue to send a new one</span></div></div>`;
+      $('#follow').addEventListener('click', async () => {
+        try { const pow = await Pow.get(); const r = await api(`public/org/${slug}/follow`, { method: 'POST', body: { id: t.id, email: d.email, website: $('#hpField').value, ...pow } }); Done.show({ ...r, followed: true, email: d.email }); }
+        catch (e) { toast(e.message); Pow.start('ticket:' + ORG.id); }
+      });
+    } catch {}
+  },
+  validate() {
+    const s = this.steps[this.step], d = this.d, e = m => { $('#ferr').textContent = m; return false; };
+    if (s === 'contact') {
+      d.name = $('#fn').value.trim(); d.email = $('#fe').value.trim(); d.phone = $('#fp').value.trim(); d.remember = !!$('#frem')?.checked;
+      if (d.name.length < 2) return e('Please enter your name.');
+      if (!emailOk(d.email)) return e('Please enter a valid email so we can update you.');
+      if (d.phone && d.phone.replace(/\D/g, '').length < 7) return e('That phone number looks too short.');
+      if (d.remember) store.set('ihq.me', { name: d.name, email: d.email, phone: d.phone, remember: true }); else store.del('ihq.me');
+    }
+    if (s === 'details') { this.saveDetails(); if (Mic.on) return e('Stop the recording first.');
+      if (d.method === 'type' && d.description.length < 3) return e('Add a few words about the problem.');
+      if (d.method === 'record' && !d.audio && d.transcript.length < 3) return e('Record a voice note, or type a note in the box.'); }
+    if (s === 'where') { d.location = $('#floc').value.trim(); if (d.location.length < 2) return e('Where is the problem? For example, Office #22.'); }
+    return true;
+  },
+  go(n) {
+    if (n > 0 && !this.validate()) return;
+    if (n < 0 && this.step === 0) { show('v-home'); return; }
+    if (n < 0 && this.step === 3 && Mic.on) Mic.stop();
+    this.step = Math.max(0, Math.min(this.steps.length - 1, this.step + n)); this.render();
+  },
+  async submit() {
+    const d = this.d, btn = $('#wnext'); btn.disabled = true; btn.textContent = 'Sending securely…';
+    try {
+      const pow = await Pow.get();
+      const body = { name: d.name, email: d.email, phone: d.phone, category: d.category, sub: d.sub, method: d.method,
+        description: d.method === 'type' ? d.description : '', transcript: d.method === 'record' ? d.transcript : '', audio: d.method === 'record' ? d.audio : '',
+        photo: d.photo, location: d.location, started: d.started, urgency: d.urgency, website: $('#hpField').value, ...pow };
+      const r = await api(`public/org/${slug}/tickets`, { method: 'POST', body });
+      Done.show({ ...r, email: d.email });
+    } catch (e) {
+      $('#ferr').textContent = e.message; btn.disabled = false; btn.textContent = 'Submit ticket ✓';
+      Pow.start('ticket:' + ORG.id); // fresh challenge for the retry
+    }
+  },
+};
+$('#wizForm').addEventListener('submit', e => { e.preventDefault(); W.steps[W.step] === 'review' ? W.submit() : W.go(1); });
+$('#wback').addEventListener('click', () => W.go(-1));
+$('#bigbtn').addEventListener('click', () => W.start());
+
+/* ---------------- microphone: explain first, then ask the browser, handle every answer ---------------- */
+const Mic = {
+  on: false, mr: null, chunks: [], sr: null, timer: null, stream: null,
+  async state() { try { return (await navigator.permissions.query({ name: 'microphone' })).state; } catch { return 'unknown'; } },
+  async choose() {
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      modal(`<div class="mh"><h2>Recording isn’t available here</h2><button class="x" data-close aria-label="Close">×</button></div>
+        <div class="mb"><p>This browser or connection doesn’t allow microphone access (recording needs a secure https:// page). Please type your report instead.</p></div>
+        <div class="mf"><button class="btn pri" data-close>Type instead</button></div>`);
+      W.d.method = 'type'; W.render(); return;
+    }
+    const st = await this.state();
+    if (st === 'denied') return this.blocked();
+    if (st === 'granted') { W.d.method = 'record'; W.render(); return; }
+    modal(`<div class="mh"><div><h2>🎙 Allow the microphone?</h2></div><button class="x" data-close aria-label="Close">×</button></div>
+      <div class="mb"><p>To record your report, ${esc(ORG.name)} needs to use your microphone. Your browser will ask for permission next.</p>
+      <ul class="small" style="color:var(--ink2);padding-left:18px">
+        <li>The microphone is only on while the red record button is active.</li>
+        <li>Your recording is sent only with this ticket, to ${esc(ORG.name)}’s response team.</li>
+        <li>Live transcription, if your browser offers it, uses your browser’s speech service.</li></ul></div>
+      <div class="mf"><button class="btn ghost" id="micNo">Not now, I’ll type</button><button class="btn pri" id="micYes">Allow microphone</button></div>`);
+    $('#micNo').addEventListener('click', () => { closeModal(); W.d.method = 'type'; W.render(); });
+    $('#micYes').addEventListener('click', async () => {
+      closeModal();
+      try { const s = await navigator.mediaDevices.getUserMedia({ audio: true }); s.getTracks().forEach(t => t.stop()); W.d.method = 'record'; W.render(); toast('Microphone ready. Tap the red button to record.'); }
+      catch (e) { e.name === 'NotAllowedError' ? this.blocked() : (toast('No microphone was found. Please type instead.'), W.d.method = 'type', W.render()); }
+    });
+  },
+  blocked() {
+    modal(`<div class="mh"><h2>Microphone is blocked</h2><button class="x" data-close aria-label="Close">×</button></div>
+      <div class="mb"><p>Your browser is blocking the microphone for this page. To record, allow it in your browser settings:</p>
+      <ul class="small" style="color:var(--ink2);padding-left:18px"><li><b>Chrome / Edge:</b> tap the icon left of the address bar → Microphone → Allow.</li>
+      <li><b>Safari (iPhone):</b> tap “aA” in the address bar → Website Settings → Microphone → Allow.</li><li><b>Firefox:</b> click the microphone icon in the address bar → remove the block.</li></ul>
+      <p class="small muted">Or just type your report. It works just as well.</p></div>
+      <div class="mf"><button class="btn pri" data-close>Type instead</button></div>`);
+    W.d.method = 'type'; W.render();
+  },
+  toggle() { this.on ? this.stop() : this.start(); },
+  async start() {
+    const d = W.d;
+    try { this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+    catch (e) { return e.name === 'NotAllowedError' ? this.blocked() : toast('Microphone unavailable.'); }
+    this.chunks = []; this.mr = new MediaRecorder(this.stream);
+    this.mr.ondataavailable = e => e.data.size && this.chunks.push(e.data);
+    this.mr.onstop = () => {
+      this.stream.getTracks().forEach(t => t.stop()); // release the mic right away
+      const blob = new Blob(this.chunks, { type: this.mr.mimeType || 'audio/webm' });
+      if (blob.size > 7.5 * 1024 * 1024) { toast('That recording is too long. Please keep it under 2 minutes.'); return; }
+      const fr = new FileReader(); fr.onload = () => { d.audio = fr.result; W.saveDetails(); W.renderMethod(); }; fr.readAsDataURL(blob);
+    };
+    this.mr.start(); this.on = true; const t0 = Date.now(); W.saveDetails(); W.renderMethod();
+    this.timer = setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000); const el = $('#recs'); if (el) el.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} recording`; if (s >= 120) this.stop(); }, 250);
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (SR) { const base = d.transcript ? d.transcript + ' ' : ''; this.sr = new SR(); this.sr.continuous = true; this.sr.interimResults = true; this.sr.lang = navigator.language || 'en-US';
+      this.sr.onresult = e => { let txt = ''; for (const r of e.results) txt += r[0].transcript; const f = $('#ftr'); if (f) f.value = base + txt; };
+      try { this.sr.start(); } catch {} }
+  },
+  stop() { this.on = false; clearInterval(this.timer); try { this.sr?.stop(); } catch {} if (this.mr?.state !== 'inactive') this.mr?.stop(); W.saveDetails(); },
+};
+
+/* ---------------- done ---------------- */
+const Done = {
+  show({ id, trackCode, email, followed }) {
+    $('#donebody').innerHTML = `<div class="check">✓</div><h2>${followed ? 'You’re following this ticket' : 'Request sent!'}</h2>
+      <div class="tnum">${esc(id)}</div>
+      <p class="muted" style="max-width:440px;margin:8px auto 16px">${followed ? 'We’ll email' : 'A confirmation is on its way to'} <b>${esc(email)}</b>. You’ll get emails when someone starts on it and when it’s done.</p>
+      <p class="small muted" style="margin:0 0 6px">Your private tracking code</p><div class="code" id="codeBox">${esc(trackCode)}</div>
+      <div class="row" style="justify-content:center;margin-top:18px"><button class="btn" id="copyCode">Copy code</button><a class="btn pri" href="/track#${esc(trackCode)}">Track this ticket</a><button class="btn" id="again">Report something else</button></div>
+      ${kiosk ? '<p class="muted small" style="margin-top:18px">This screen clears in 20 seconds.</p>' : ''}`;
+    $('#copyCode').addEventListener('click', async () => { try { await navigator.clipboard.writeText(trackCode); toast('Copied'); } catch { toast(trackCode); } });
+    $('#again').addEventListener('click', () => W.start());
+    show('v-done');
+    if (kiosk) setTimeout(() => { W.d = {}; show('v-home'); }, 20000);
+  },
+};
+
+/* ---------------- tracking ---------------- */
+const Track = {
+  async go() {
+    const code = $('#trCode').value.trim(); $('#trErr').textContent = ''; $('#trOut').innerHTML = '';
+    if (code.replace(/[^a-z0-9]/gi, '').length !== 12) { $('#trErr').textContent = 'Tracking codes have 12 letters and numbers.'; return; }
+    try { this.render(await api('public/track', { method: 'POST', body: { code } }), code); } catch (e) { $('#trErr').textContent = e.message; }
+  },
+  render(t, code) {
+    const st = { new: 0, progress: 1, complete: 2 }[t.status];
+    $('#trOut').innerHTML = `<div style="margin-top:22px;border-top:1px solid var(--line);padding-top:18px">
+      <div class="row" style="justify-content:space-between"><h3>${esc(t.id)} · ${esc(t.sub)}</h3><span class="pill ${esc(t.status)}">${{ new: 'Received', progress: 'In progress', complete: 'Complete' }[t.status]}</span></div>
+      <div class="muted small">${esc(t.org)} · ${esc(t.location)}</div>
+      <div class="track3"><div class="on"><i></i>Received</div><div class="${st >= 1 ? 'on' : ''}"><i></i>In progress</div><div class="${st >= 2 ? 'on' : ''}"><i></i>Complete</div></div>
+      <ul class="timeline">${t.history.map(h => `<li class="${h.status === 'progress' ? 'p' : h.status === 'complete' ? 'c' : ''}"><time>${fmt(h.at)}</time>${esc(h.text)}</li>`).join('')}</ul>
+      ${t.status === 'complete' && t.canRate ? `<div style="text-align:center"><b>How did we do?</b><div class="stars">${[1, 2, 3, 4, 5].map(n => `<button data-n="${n}" class="${t.rating >= n ? 'on' : ''}" aria-label="${n} star${n > 1 ? 's' : ''}">⭐</button>`).join('')}</div></div>` : ''}</div>`;
+    $$('#trOut [data-n]').forEach(b => b.addEventListener('click', async () => { try { await api('public/rate', { method: 'POST', body: { code, rating: +b.dataset.n } }); this.render({ ...t, rating: +b.dataset.n }, code); toast('Thanks for the feedback!'); } catch (e) { toast(e.message); } }));
+  },
+};
+$('#trGo').addEventListener('click', () => Track.go());
+$('#trCode').addEventListener('keydown', e => { if (e.key === 'Enter') Track.go(); });
+
+/* ---------------- boot ---------------- */
+(async () => {
+  if (kiosk) $('#nav').hidden = true;
+  if (location.pathname === '/track') {
+    $('#navTrack').classList.add('on'); $('#homeLink').href = '/';
+    const code = decodeURIComponent(location.hash.slice(1));
+    if (code) { $('#trCode').value = code; history.replaceState(null, '', '/track'); Track.go(); }
+    show('v-track'); return;
+  }
+  $('#navHelp').classList.add('on');
+  try { ORG = await api('public/org/' + slug); }
+  catch { $('#closedTitle').textContent = 'Help page not found'; $('#closedMsg').textContent = 'Check the link or QR code and try again.'; show('v-closed'); return; }
+  document.title = `${ORG.name} · I Need HQ`; $('#orgName').textContent = ORG.name;
+  if (!ORG.active) { show('v-closed'); return; }
+  CATS = Object.fromEntries(ORG.categories.map(c => [c.key, c]));
+  const loc = params.get('loc'); if (loc) $('#locpill').innerHTML = `<span class="locpill">📍 ${esc(loc)}</span>`;
+  $('#navHelp').addEventListener('click', e => { e.preventDefault(); show('v-home'); });
+  $('#homeLink').addEventListener('click', e => { e.preventDefault(); show('v-home'); });
+  show('v-home');
+})();
+}

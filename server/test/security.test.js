@@ -1,0 +1,177 @@
+'use strict';
+// Security & flow tests.  Run: npm test
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const os = require('os'), fs = require('fs'), path = require('path'), crypto = require('crypto');
+
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'ihq-test-'));
+process.env.POW_BITS = '8'; process.env.POW_MIN_AGE_MS = '0';
+process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_123';
+process.env.TRIAL_SEATS = '3';
+const { app, store, mailer } = require('../app');
+const S = require('../security');
+
+let base, srv;
+test.before(() => new Promise(r => { srv = app.listen(0, () => { base = `http://127.0.0.1:${srv.address().port}`; r(); }); }));
+test.after(() => srv.close());
+
+// --- tiny client with a cookie jar + CSRF token
+function client() {
+  let cookie = '', csrf = '';
+  const c = async (method, p, body, headers = {}) => {
+    const r = await fetch(base + p, { method, headers: { 'Content-Type': 'application/json', ...(cookie && { cookie }), ...(csrf && { 'x-csrf-token': csrf }), ...headers }, body: body ? JSON.stringify(body) : undefined, redirect: 'manual' });
+    const sc = r.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0].endsWith('=') ? '' : sc.split(';')[0];
+    const j = await r.json().catch(() => ({}));
+    if (j.csrf) csrf = j.csrf;
+    return { s: r.status, b: j, h: r.headers };
+  };
+  c.drop = () => { csrf = ''; }; c.setCsrf = v => { csrf = v; }; c.cookie = () => cookie;
+  return c;
+}
+async function solved(c, scope) {
+  const { b } = await c('GET', `/api/public/challenge?scope=${encodeURIComponent(scope)}`);
+  let n = 0; while (S.leadingZeroBits(S.sha256(`${b.challenge}:${n}`)) < b.bits) n++;
+  return { challenge: b.challenge, nonce: String(n) };
+}
+const lastLink = (email, kind) => [...mailer.sent].reverse().find(m => m.to.includes(email) && m.devLink?.includes(kind))?.devLink.split('=')[1];
+const PW = 'Correct-Horse-Battery-77';
+async function newHost(tag) {
+  const c = client(), email = `owner-${tag}@example.com`;
+  const r = await c('POST', '/api/auth/signup', { orgName: `Host ${tag}`, name: `Owner ${tag}`, email, password: PW, ...(await solved(c, 'signup')) });
+  assert.equal(r.s, 200, JSON.stringify(r.b));
+  const v = await c('POST', '/api/auth/verify', { token: lastLink(email, 'verify') }); assert.equal(v.s, 200);
+  const me = await c('GET', '/api/auth/me');
+  return { c, email, org: me.b.org };
+}
+async function ticket(slug, orgId, data) {
+  const pc = client();
+  return pc('POST', `/api/public/org/${slug}/tickets`, { name: 'Alex Req', email: 'req@example.com', category: 'tech', sub: 'Printer', method: 'type', description: 'Jammed', location: 'Office #22', started: 'Just now', urgency: 'high', ...data, ...(await solved(pc, 'ticket:' + orgId)) });
+}
+
+let A, B;
+test('host signup needs email verification and a human check', async () => {
+  const c = client();
+  const noPow = await c('POST', '/api/auth/signup', { orgName: 'X', name: 'Y Person', email: 'x@example.com', password: PW });
+  assert.equal(noPow.s, 400, 'signup without proof-of-work is rejected');
+  const weak = await c('POST', '/api/auth/signup', { orgName: 'Weak Co', name: 'Wes', email: 'w@example.com', password: 'password123', ...(await solved(c, 'signup')) });
+  assert.match(weak.b.error, /12 characters|too common/);
+  A = await newHost('a'); B = await newHost('b');
+  assert.equal(A.org.subscription.status, 'trialing'); assert.equal(A.org.subscription.seats, 3);
+});
+
+test('unverified accounts cannot sign in; wrong passwords lock the account', async () => {
+  const c = client(), email = 'unv@example.com';
+  await c('POST', '/api/auth/signup', { orgName: 'Unv Org', name: 'Una Verified', email, password: PW, ...(await solved(c, 'signup')) });
+  assert.equal((await client()('POST', '/api/auth/login', { email, password: PW })).s, 403);
+  const x = client();
+  for (let i = 0; i < 5; i++) assert.equal((await x('POST', '/api/auth/login', { email: A.email, password: 'wrong-password-123' })).s, 401);
+  assert.equal((await x('POST', '/api/auth/login', { email: A.email, password: PW })).s, 423, 'locked after 5 failures');
+  const u = store.d.users.find(u => u.email === A.email); store.tx(() => { u.lockedUntil = null; });
+  assert.equal((await x('POST', '/api/auth/login', { email: 'nobody@example.com', password: PW })).b.error, 'Email or password is incorrect.', 'no account enumeration');
+});
+
+test('portal, QR and team endpoints require sign-in; CSRF token required for changes', async () => {
+  const anon = client();
+  for (const p of ['/api/tickets', '/api/qr?loc=x', '/api/team', '/api/billing', '/api/audit']) assert.equal((await anon('GET', p)).s, 401, p);
+  const r = await ticket(A.org.slug, A.org.id, {}); assert.equal(r.s, 201);
+  A.c.drop();
+  assert.equal((await A.c('POST', '/api/tickets/IN-1001/start', {})).s, 403, 'missing CSRF token');
+  assert.equal((await A.c('POST', '/api/tickets/IN-1001/start', {}, { origin: 'https://evil.example' })).s, 403, 'cross-site origin');
+  const me = await A.c('GET', '/api/auth/me'); A.c.setCsrf(me.b.csrf);
+  assert.equal((await A.c('GET', '/api/qr?loc=Office%20%2322')).s, 200);
+});
+
+test('full ticket flow sends the requester an email at all 3 steps; tracking needs the secret code', async () => {
+  const r = await ticket(A.org.slug, A.org.id, { sub: 'Email' }); const { id, trackCode } = r.b;
+  assert.equal((await A.c('POST', `/api/tickets/${id}/complete`, {})).s, 409, 'cannot finish before starting');
+  assert.equal((await A.c('POST', `/api/tickets/${id}/start`, {})).b.status, 'progress');
+  assert.equal((await A.c('POST', `/api/tickets/${id}/complete`, { resolution: 'Fixed' })).b.status, 'complete');
+  const steps = store.d.outbox.filter(m => m.ticket === id && m.to.includes('req@example.com')).map(m => m.event);
+  assert.deepEqual(steps, ['created', 'started', 'completed']);
+  const pub = client();
+  assert.equal((await pub('POST', '/api/public/track', { code: 'AAAA-BBBB-CCCC' })).s, 404);
+  const tr = await pub('POST', '/api/public/track', { code: trackCode });
+  assert.equal(tr.b.status, 'complete'); assert.equal(tr.b.history.length, 3);
+  assert.equal(tr.b.email, undefined, 'no requester PII on public tracking');
+});
+
+test('tenant isolation: host B can never see or act on host A tickets', async () => {
+  const listB = await B.c('GET', '/api/tickets');
+  assert.equal(listB.b.tickets.length, 0);
+  assert.equal((await B.c('POST', '/api/tickets/IN-1001/start', {})).s, 404);
+  assert.equal((await B.c('GET', '/api/tickets/IN-1001/attachment/photo')).s, 404);
+});
+
+test('seats + category scoping: responders only see and act on their categories', async () => {
+  const inv = await A.c('POST', '/api/team', { name: 'Tess Tech', email: 'tess@example.com', role: 'responder', categories: ['tech'] });
+  assert.equal(inv.s, 201);
+  await A.c('POST', '/api/team', { name: 'Bo Build', email: 'bo@example.com', role: 'responder', categories: ['building'] });
+  const full = await A.c('POST', '/api/team', { name: 'Extra One', email: 'extra@example.com', categories: ['tech'] });
+  assert.equal(full.s, 402, 'trial has 3 seats: owner + 2');
+  const t = client(); const info = await t('GET', `/api/auth/invite-info?token=${lastLink('tess@example.com', 'invite')}`); assert.equal(info.b.org, 'Host a');
+  assert.equal((await t('POST', '/api/auth/accept-invite', { token: lastLink('tess@example.com', 'invite'), password: 'Blue-Kettle-Orbit-4491' })).s, 200);
+  const building = await ticket(A.org.slug, A.org.id, { category: 'building', sub: 'Lighting', location: 'Hall' });
+  const tech = await ticket(A.org.slug, A.org.id, { category: 'tech', sub: 'Phone', location: 'Desk 4' });
+  const list = await t('GET', '/api/tickets');
+  assert.ok(list.b.tickets.every(x => x.category === 'tech'), 'only tech tickets visible');
+  assert.equal((await t('POST', `/api/tickets/${building.b.id}/start`, {})).s, 404, 'cannot start other category');
+  assert.equal((await t('POST', `/api/tickets/${tech.b.id}/start`, {})).s, 200);
+  assert.equal((await t('GET', '/api/team')).s, 403, 'responders cannot manage team');
+  assert.equal((await t('GET', '/api/billing')).s, 403, 'responders cannot see billing');
+  assert.ok(mailer.sent.some(m => m.to.includes('tess@example.com') && /New high ticket/.test(m.subject)), 'tech member alerted');
+});
+
+test('one subscription per host; owner adds seats', async () => {
+  assert.equal((await A.c('POST', '/api/billing/seats', { seats: 1 })).s, 400, 'cannot drop below members in use');
+  const s = await A.c('POST', '/api/billing/seats', { seats: 5 }); assert.equal(s.b.subscription.seats, 5);
+  assert.equal((await A.c('POST', '/api/team', { name: 'Extra One', email: 'extra@example.com', categories: ['tech'] })).s, 201);
+});
+
+test('Stripe webhooks must be signed', async () => {
+  const body = JSON.stringify({ id: 'evt_1', type: 'customer.subscription.updated', data: { object: { id: 'sub_1', customer: 'cus_1', status: 'active', metadata: { orgId: B.org.id }, items: { data: [{ id: 'si_1', quantity: 7 }] } } } });
+  const send = sig => fetch(base + '/api/billing/webhook', { method: 'POST', headers: { 'Content-Type': 'application/json', 'stripe-signature': sig }, body });
+  assert.equal((await send('t=1,v1=deadbeef')).status, 400);
+  const t = Math.floor(Date.now() / 1000), v1 = crypto.createHmac('sha256', 'whsec_test_123').update(`${t}.${body}`).digest('hex');
+  assert.equal((await send(`t=${t},v1=${v1}`)).status, 200);
+  assert.equal(store.d.orgs.find(o => o.id === B.org.id).subscription.seats, 7);
+});
+
+test('MFA (TOTP) with replay protection', async () => {
+  const setup = await B.c('POST', '/api/auth/mfa/setup', {});
+  assert.ok(setup.b.svg.startsWith('<svg'));
+  const code = S.totpAt(setup.b.secret, Math.floor(Date.now() / 30000));
+  assert.equal((await B.c('POST', '/api/auth/mfa/enable', { code })).s, 200);
+  const c = client();
+  const l = await c('POST', '/api/auth/login', { email: B.email, password: PW });
+  assert.equal(l.b.mfaRequired, true); assert.equal(c.cookie(), '', 'no session before the 2nd factor');
+  assert.equal((await c('POST', '/api/auth/mfa/verify', { mfaToken: l.b.mfaToken, code })).s, 401, 'same code cannot be reused');
+  const next = S.totpAt(setup.b.secret, Math.floor(Date.now() / 30000) + 1);
+  assert.equal((await c('POST', '/api/auth/mfa/verify', { mfaToken: l.b.mfaToken, code: next })).s, 200);
+});
+
+test('uploads are checked by content, not by name', async () => {
+  const fake = 'data:image/png;base64,' + Buffer.from('<script>alert(1)</script>').toString('base64');
+  assert.match((await ticket(A.org.slug, A.org.id, { photo: fake })).b.error, /format/);
+  const png = 'data:image/png;base64,' + Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]).toString('base64');
+  const ok = await ticket(A.org.slug, A.org.id, { photo: png, sub: 'Computer' }); assert.equal(ok.s, 201);
+  const att = await fetch(`${base}/api/tickets/${ok.b.id}/attachment/photo`, { headers: { cookie: A.c.cookie() } });
+  assert.equal(att.status, 200); assert.match(att.headers.get('content-security-policy'), /sandbox/);
+});
+
+test('data is encrypted at rest and the audit log is tamper-evident', async () => {
+  const raw = fs.readFileSync(path.join(process.env.DATA_DIR, 'db.enc'));
+  assert.ok(!raw.includes(Buffer.from('req@example.com')), 'no plaintext emails on disk');
+  assert.equal((await A.c('GET', '/api/audit')).b.intact, true);
+  store.d.audit[1].detail = 'tampered';
+  assert.equal(store.verifyAudit(), false);
+});
+
+test('security headers and session cookie flags', async () => {
+  const r = await fetch(base + '/app');
+  assert.match(r.headers.get('content-security-policy'), /script-src 'self'/);
+  assert.match(r.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+  assert.equal(r.headers.get('x-frame-options'), 'DENY');
+  assert.match(r.headers.get('permissions-policy'), /microphone=\(self\)/);
+  const c = client(); const raw = await fetch(base + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: A.email, password: PW }) });
+  assert.match(raw.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/);
+});

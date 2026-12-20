@@ -1,0 +1,386 @@
+'use strict';
+// Team app — only reachable after sign-in. The server enforces every permission; the UI just hides what you can't use.
+{
+let ME = null, CAT = {}, DB = null, pollT = null;
+const catLabel = k => k === '*' ? 'All categories' : (CAT[k]?.label || k);
+const show = id => $$('.view').forEach(v => v.classList.toggle('on', v.id === id));
+const isStaff = () => ME && ['owner', 'admin'].includes(ME.user.role);
+const isOwner = () => ME?.user.role === 'owner';
+
+async function call(path, opts) {
+  try { return await api(path, opts); }
+  catch (e) {
+    if (e.status === 401 && ME) { ME = null; authView('login', 'Your session ended. Please sign in again.'); }
+    if (e.data?.mfaSetupRequired) { location.hash = '#security'; }
+    throw e;
+  }
+}
+
+/* ============================ AUTH ============================ */
+function authView(kind, msg = '', extra = {}) {
+  clearInterval(pollT); $('#nav').innerHTML = ''; $('#orgName').textContent = ''; $('#banner').innerHTML = '';
+  const box = $('#authBox'); show('v-auth');
+  const head = (t, s) => `<img class="logo" src="/assets/logo.png" alt="I Need HQ"><div class="stepq">${t}</div><div class="stepsub">${s}</div>${msg ? `<div class="note" style="margin-top:12px">${esc(msg)}</div>` : ''}`;
+  if (kind === 'login') {
+    box.innerHTML = head('Team sign in', 'For hosts and response team members.') + `<form id="f" novalidate>
+      <label class="f" for="aE">Email</label><input class="in" id="aE" type="email" autocomplete="username" maxlength="254" required>
+      <label class="f" for="aP">Password</label><input class="in" id="aP" type="password" autocomplete="current-password" maxlength="200" required>
+      <div class="err" id="aErr" role="alert"></div><button class="btn pri block" style="margin-top:14px">Sign in</button></form>
+      <div class="row" style="justify-content:space-between;margin-top:14px"><a href="#" id="forgot">Forgot password?</a><a href="/#signup">Create a host account</a></div>`;
+    $('#aE').focus();
+    $('#forgot').addEventListener('click', e => { e.preventDefault(); authView('forgot'); });
+    $('#f').addEventListener('submit', async e => {
+      e.preventDefault(); $('#aErr').textContent = '';
+      try {
+        const r = await api('auth/login', { method: 'POST', body: { email: $('#aE').value.trim(), password: $('#aP').value } });
+        if (r.mfaRequired) return authView('mfa', '', { mfaToken: r.mfaToken });
+        start();
+      } catch (err) { $('#aErr').textContent = err.message; $('#aP').value = ''; }
+    });
+  }
+  if (kind === 'mfa') {
+    box.innerHTML = head('Two-step verification', 'Enter the 6-digit code from your authenticator app.') + `<form id="f" novalidate>
+      <input class="in bignum" id="aC" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required>
+      <div class="err" id="aErr" role="alert"></div><button class="btn pri block" style="margin-top:14px">Verify</button></form>`;
+    $('#aC').focus();
+    $('#f').addEventListener('submit', async e => {
+      e.preventDefault();
+      try { await api('auth/mfa/verify', { method: 'POST', body: { mfaToken: extra.mfaToken, code: $('#aC').value.trim() } }); start(); }
+      catch (err) { $('#aErr').textContent = err.message; $('#aC').value = ''; }
+    });
+  }
+  if (kind === 'forgot') {
+    box.innerHTML = head('Reset your password', 'We’ll email you a link that works once and expires in 30 minutes.') + `<form id="f" novalidate>
+      <label class="f" for="aE">Email</label><input class="in" id="aE" type="email" autocomplete="username" required>
+      <button class="btn pri block" style="margin-top:14px">Send reset link</button></form><p><a href="#" id="back">← Back to sign in</a></p>`;
+    $('#back').addEventListener('click', e => { e.preventDefault(); authView('login'); });
+    $('#f').addEventListener('submit', async e => { e.preventDefault(); try { await api('auth/forgot', { method: 'POST', body: { email: $('#aE').value.trim() } }); } catch {} authView('login', 'If that email has an account, a reset link is on its way.'); });
+  }
+  if (kind === 'reset' || kind === 'invite') {
+    const inv = kind === 'invite';
+    box.innerHTML = head(inv ? `Join ${esc(extra.org || 'your team')}` : 'Choose a new password', inv ? `You were invited as ${esc(extra.email || '')}.` : 'Use at least 12 characters.') + `<form id="f" novalidate>
+      ${inv ? `<label class="f" for="aN">Your name</label><input class="in" id="aN" maxlength="80" value="${esc(extra.name || '')}" autocomplete="name">` : ''}
+      <input type="email" autocomplete="username" value="${esc(extra.email || '')}" hidden>
+      <label class="f" for="aP">New password</label><input class="in" id="aP" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
+      <label class="f" for="aP2">Confirm password</label><input class="in" id="aP2" type="password" autocomplete="new-password" required>
+      <div class="err" id="aErr" role="alert"></div><button class="btn pri block" style="margin-top:14px">${inv ? 'Join team' : 'Save password'}</button></form>`;
+    $('#f').addEventListener('submit', async e => {
+      e.preventDefault(); $('#aErr').textContent = '';
+      if ($('#aP').value !== $('#aP2').value) return ($('#aErr').textContent = 'The passwords don’t match.');
+      try {
+        if (inv) { await api('auth/accept-invite', { method: 'POST', body: { token: extra.token, name: $('#aN').value.trim(), password: $('#aP').value } }); start(); }
+        else { await api('auth/reset', { method: 'POST', body: { token: extra.token, password: $('#aP').value } }); authView('login', 'Password updated. Please sign in.'); }
+      } catch (err) { $('#aErr').textContent = err.message; }
+    });
+  }
+}
+
+/* ============================ SHELL ============================ */
+async function start() {
+  try { ME = await api('auth/me'); } catch { ME = null; }
+  if (!ME?.user) return authView('login');
+  CAT = ME.catalog;
+  $('#orgName').textContent = ME.org.name;
+  const items = [['portal', 'Response portal'], ['qr', 'QR codes'], ...(isStaff() ? [['team', 'Team']] : []), ...(isOwner() ? [['billing', 'Billing']] : []), ['security', 'Security'], ...(isStaff() ? [['activity', 'Activity']] : [])];
+  $('#nav').innerHTML = items.map(([k, l]) => `<a href="#${k}" data-r="${k}">${l}</a>`).join('') + `<button id="signout">Sign out</button>`;
+  $('#signout').addEventListener('click', async () => { try { await api('auth/logout', { method: 'POST', body: {} }); } catch {} ME = null; authView('login', 'You’re signed out.'); });
+  banner();
+  route();
+}
+function banner() {
+  const o = ME.org, s = o.subscription; let h = '';
+  if (ME.mfaRequired && !ME.user.mfa) h = `<div class="note warn" style="margin-bottom:14px">🔐 Your host requires two-step verification for admins. Set it up under <a href="#security">Security</a>.</div>`;
+  else if (!o.active) h = `<div class="note bad" style="margin-bottom:14px">This host’s subscription is inactive, so requests are paused. ${isOwner() ? 'Renew it under <a href="#billing">Billing</a>.' : 'Ask your host owner to renew it.'}</div>`;
+  else if (s.status === 'trialing') { const d = Math.max(0, Math.ceil((new Date(s.trialEndsAt) - Date.now()) / 864e5)); h = `<div class="note" style="margin-bottom:14px">Free trial: ${d} day${d === 1 ? '' : 's'} left · ${o.seatsUsed} of ${s.seats} seats used.${isOwner() ? ' <a href="#billing">Start subscription</a>' : ''}</div>`; }
+  $('#banner').innerHTML = h;
+}
+function route() {
+  if (!ME) return;
+  const r = location.hash.slice(1) || 'portal';
+  const allowed = { portal: 1, qr: 1, security: 1, team: isStaff(), billing: isOwner(), activity: isStaff() };
+  const k = allowed[r] ? r : 'portal';
+  $$('#nav a').forEach(a => a.classList.toggle('on', a.dataset.r === k));
+  clearInterval(pollT);
+  show('v-' + k);
+  ({ portal: Portal, qr: QR, team: Team, billing: Billing, security: Sec, activity: Activity })[k].open();
+}
+addEventListener('hashchange', route);
+
+/* ============================ PORTAL ============================ */
+const Portal = {
+  tab: 'new',
+  open() {
+    const myCats = ME.user.categories;
+    $('#v-portal').innerHTML = `<div class="ptop"><h1>Response portal</h1><span class="muted small">Signed in as ${esc(ME.user.name)}</span></div>
+      <div class="mycats">You handle: ${myCats.includes('*') || isStaff() ? '<span class="pill">All categories</span>' : myCats.map(c => `<span class="pill">${ICONS[c] || ''} ${esc(catLabel(c))}</span>`).join('')}</div>
+      <div class="stats" id="stats"></div>
+      <div class="card actions">
+        <button class="btn go" id="startBtn">▶ Start solving</button><button class="btn ok" id="doneBtn">✓ Done</button>
+        <label class="sr" for="q">Search</label><input class="in" id="q" placeholder="Search name, location, ticket #…">
+        <label class="sr" for="fCat">Category</label><select class="in" id="fCat"><option value="">All my categories</option>${ME.org.categories.filter(k => isStaff() || myCats.includes('*') || myCats.includes(k)).map(k => `<option value="${esc(k)}">${esc(catLabel(k))}</option>`).join('')}</select>
+        <label class="sr" for="fUrg">Urgency</label><select class="in" id="fUrg"><option value="">Any urgency</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select>
+        <button class="btn sm" id="csv">⬇ CSV</button></div>
+      <div class="tabs" id="tabs">${[['new', 'New tickets'], ['progress', 'In progress'], ['complete', 'Complete']].map(([k, l]) => `<button class="tab ${this.tab === k ? 'on' : ''}" data-s="${k}">${l} <em>0</em></button>`).join('')}</div>
+      <div class="list" id="list"></div>
+      <div class="lower"><div class="card panel"><h3>📧 Email updates</h3><div class="feed" id="outbox"></div></div>
+        <div class="card panel"><h3>📊 By category</h3><div id="bars"></div><h3 style="margin-top:16px">🗒 Ticket activity</h3><div class="feed" id="log" style="max-height:200px"></div></div></div>`;
+    $('#startBtn').addEventListener('click', () => this.ask('progress'));
+    $('#doneBtn').addEventListener('click', () => this.ask('complete'));
+    $('#csv').addEventListener('click', () => this.csv());
+    ['#q', '#fCat', '#fUrg'].forEach(s => $(s).addEventListener('input', () => DB && this.list()));
+    $$('#tabs .tab').forEach(b => b.addEventListener('click', () => { this.tab = b.dataset.s; $$('#tabs .tab').forEach(x => x.classList.toggle('on', x === b)); this.list(); }));
+    this.refresh(); pollT = setInterval(() => this.refresh(), 15000);
+  },
+  async refresh() { try { DB = await call('tickets'); this.stats(); this.list(); this.side(); } catch {} },
+  slaLeft: t => new Date(t.createdAt).getTime() + URG[t.urgency].sla * 3600e3 - Date.now(),
+  stats() {
+    const T = DB.tickets, today = new Date().toDateString(), done = T.filter(t => t.status === 'complete');
+    const avg = done.length ? done.reduce((a, t) => a + (new Date(t.completedAt) - new Date(t.createdAt)), 0) / done.length : 0;
+    const over = T.filter(t => t.status !== 'complete' && this.slaLeft(t) < 0).length, rated = done.filter(t => t.rating);
+    $('#stats').innerHTML = [['Waiting', T.filter(t => t.status === 'new').length], ['Being solved', T.filter(t => t.status === 'progress').length],
+      ['Done today', done.filter(t => new Date(t.completedAt).toDateString() === today).length], ['Avg. time to fix', avg ? dur(avg) : '—'],
+      ['Past target', over, over ? 'color:var(--high)' : ''], ['Satisfaction', rated.length ? (rated.reduce((a, t) => a + t.rating, 0) / rated.length).toFixed(1) + '★' : '—']]
+      .map(([k, v, st]) => `<div class="card stat"><span>${k}</span><b style="${st || ''}">${esc(v)}</b></div>`).join('');
+    const n = { new: 0, progress: 0, complete: 0 }; T.forEach(t => n[t.status]++);
+    $$('#tabs .tab').forEach(b => { b.querySelector('em').textContent = n[b.dataset.s]; });
+  },
+  filtered() {
+    const q = $('#q').value.trim().toLowerCase(), c = $('#fCat').value, u = $('#fUrg').value, rank = { high: 0, medium: 1, low: 2 };
+    return DB.tickets.filter(t => t.status === this.tab && (!c || t.category === c) && (!u || t.urgency === u) && (!q || [t.id, t.name, t.email, t.location, t.sub, t.description, t.assigneeName].join(' ').toLowerCase().includes(q)))
+      .sort((a, b) => this.tab === 'complete' ? new Date(b.completedAt) - new Date(a.completedAt) : (rank[a.urgency] - rank[b.urgency]) || (new Date(a.createdAt) - new Date(b.createdAt)));
+  },
+  list() {
+    const L = this.filtered(), el = $('#list');
+    if (!L.length) { el.innerHTML = `<div class="card empty"><span class="ic">${{ new: '📭', progress: '🛠', complete: '🎉' }[this.tab]}</span>${{ new: 'No new tickets in your categories.', progress: 'Nothing in progress right now.', complete: 'No completed tickets yet.' }[this.tab]}</div>`; return; }
+    el.innerHTML = L.map(t => {
+      let sla; if (t.status !== 'complete') { const l = this.slaLeft(t); sla = l < 0 ? `<span class="sla over">⏰ ${dur(-l)} past target</span>` : `<span class="sla ${l < URG[t.urgency].sla * 9e5 ? 'soon' : ''}">due in ${dur(l)}</span>`; }
+      else sla = `<span class="sla">fixed in ${dur(new Date(t.completedAt) - new Date(t.createdAt))}${t.rating ? ' · ' + '★'.repeat(t.rating) : ''}</span>`;
+      return `<div class="card tk" data-id="${esc(t.id)}" tabindex="0" role="button"><div class="id">${esc(t.id)}</div>
+        <div><div class="t">${ICONS[t.category] || ''} ${esc(t.sub)} — ${esc(t.location)}</div>
+        <div class="meta"><span>${esc(t.name)}</span><span>${t.method === 'record' ? '🎙 voice' : '⌨️ typed'}${t.hasPhoto ? ' · 📷' : ''}</span><span>started ${esc(t.started.toLowerCase())}</span><span>${t.status === 'new' ? 'reported ' + ago(t.createdAt) : 'by ' + esc(t.assigneeName)}</span></div></div>
+        <div class="right"><span class="pill ${esc(t.urgency)}">${URG[t.urgency].label}</span>${sla}
+        ${t.status === 'new' ? `<button class="btn sm go" data-act="progress" data-id="${esc(t.id)}">Start</button>` : t.status === 'progress' ? `<button class="btn sm ok" data-act="complete" data-id="${esc(t.id)}">Done</button>` : ''}</div></div>`;
+    }).join('');
+    $$('.tk', el).forEach(c => { const open = e => { if (!e.target.dataset.act) this.detail(c.dataset.id); }; c.addEventListener('click', open); c.addEventListener('keydown', e => e.key === 'Enter' && open(e)); });
+    $$('[data-act]', el).forEach(b => b.addEventListener('click', e => { e.stopPropagation(); this.ask(b.dataset.act, b.dataset.id); }));
+  },
+  side() {
+    $('#outbox').innerHTML = DB.outbox.length ? DB.outbox.slice(0, 40).map(m => `<div class="mail"><b>${esc(m.subject)}</b><span class="muted small">To ${esc(m.to.join(', '))} · ${ago(m.at)}${m.status === 'failed' ? ' · <span style="color:var(--high)">failed</span>' : m.status === 'logged' ? ' · logged (SMTP off)' : ''}</span></div>`).join('') : '<div class="muted small">No emails yet.</div>';
+    $('#log').innerHTML = DB.log.length ? DB.log.slice(0, 50).map(l => `<div class="logrow"><time>${ago(l.at)}</time><span>${esc(l.text)}</span></div>`).join('') : '<div class="muted small">Nothing yet.</div>';
+    const cnt = {}; DB.tickets.forEach(t => cnt[t.category] = (cnt[t.category] || 0) + 1); const max = Math.max(1, ...Object.values(cnt));
+    $('#bars').innerHTML = Object.keys(cnt).map(k => `<div class="bar"><span>${ICONS[k] || ''} ${esc(catLabel(k))}</span><div class="track"><i style="width:${cnt[k] / max * 100}%"></i></div><span>${cnt[k]}</span></div>`).join('') || '<div class="muted small">No tickets yet.</div>';
+  },
+  ask(to, prefill = '') {
+    const st = to === 'progress';
+    modal(`<div class="mh"><div><h2>${st ? '▶ Start solving' : '✓ Mark as done'}</h2><div class="muted small">${st ? 'Moves the ticket to In progress and emails the requester.' : 'Moves the ticket to Complete and emails the requester.'}</div></div><button class="x" data-close aria-label="Close">×</button></div>
+      <div class="mb"><label class="f" for="mNum">Ticket number</label><input class="in bignum" id="mNum" placeholder="IN-1001" value="${esc(prefill)}" autocomplete="off">
+      ${st ? '' : '<label class="f" for="mRes">What was done? <span class="muted">(included in the email)</span></label><textarea class="in" id="mRes" maxlength="1000" style="min-height:80px"></textarea>'}
+      <div class="err" id="mErr" role="alert"></div><div id="mPrev" class="small muted" style="margin-top:6px"></div></div>
+      <div class="mf"><button class="btn ghost" data-close>Cancel</button><button class="btn ${st ? 'go' : 'ok'}" id="mGo">${st ? 'Start solving' : 'Mark done'}</button></div>`);
+    const inp = $('#mNum'), norm = v => { const d = v.replace(/\D/g, ''); return d ? 'IN-' + d : ''; };
+    const prev = () => { const t = DB?.tickets.find(x => x.id === norm(inp.value)); $('#mPrev').innerHTML = t ? `${ICONS[t.category] || ''} <b>${esc(t.sub)}</b> — ${esc(t.location)} · ${esc(t.name)} · <span class="pill ${esc(t.status)}">${esc(t.status)}</span>` : ''; };
+    inp.addEventListener('input', prev); prev(); setTimeout(() => { inp.focus(); inp.select(); }, 60);
+    const go = async () => {
+      const id = norm(inp.value); if (!id) return ($('#mErr').textContent = 'Enter a ticket number.');
+      $('#mGo').disabled = true;
+      try { await call(`tickets/${id}/${st ? 'start' : 'complete'}`, { method: 'POST', body: st ? {} : { resolution: $('#mRes').value.trim() } }); closeModal(); toast(`${id} → ${st ? 'In progress' : 'Complete'} · requester emailed`); this.tab = to; this.open(); }
+      catch (e) { $('#mErr').textContent = e.message; $('#mGo').disabled = false; }
+    };
+    $('#mGo').addEventListener('click', go); inp.addEventListener('keydown', e => e.key === 'Enter' && go());
+  },
+  detail(id) {
+    const t = DB.tickets.find(x => x.id === id); if (!t) return;
+    const att = k => `/api/tickets/${encodeURIComponent(t.id)}/attachment/${k}`;
+    modal(`<div class="mh"><div><div class="row"><h2>${esc(t.id)}</h2><span class="pill ${esc(t.status)}">${{ new: 'New', progress: 'In progress', complete: 'Complete' }[t.status]}</span><span class="pill ${esc(t.urgency)}">${URG[t.urgency].label}</span></div>
+      <div class="muted">${ICONS[t.category] || ''} ${esc(catLabel(t.category))} › ${esc(t.sub)}</div></div><button class="x" data-close aria-label="Close">×</button></div>
+      <div class="mb">${t.description ? `<p style="font-size:16px">${esc(t.description)}</p>` : ''}
+        ${t.hasAudio ? `<audio controls preload="none" src="${att('audio')}" style="width:100%"></audio>` : ''}
+        ${t.transcript ? `<p class="small muted">Transcript: “${esc(t.transcript)}”</p>` : ''}
+        ${t.hasPhoto ? `<img src="${att('photo')}" alt="Photo from the requester" style="width:100%;border-radius:12px;margin-top:8px">` : ''}
+        <dl class="kv"><dt>Location</dt><dd>${esc(t.location)}</dd><dt>Started</dt><dd>${esc(t.started)}</dd>
+          <dt>Requester</dt><dd>${esc(t.name)}<br>${esc(t.email)}${t.phone ? '<br>' + esc(t.phone) : ''}</dd>
+          ${t.watchers.length ? `<dt>Following</dt><dd>${t.watchers.length} other${t.watchers.length > 1 ? 's' : ''}</dd>` : ''}
+          ${t.assigneeName ? `<dt>Handled by</dt><dd>${esc(t.assigneeName)}</dd>` : ''}${t.resolution ? `<dt>Resolution</dt><dd>${esc(t.resolution)}</dd>` : ''}${t.rating ? `<dt>Rating</dt><dd>${'★'.repeat(t.rating)}</dd>` : ''}</dl>
+        <h3 style="font-size:15px;margin-top:18px">Timeline</h3>
+        <ul class="timeline">${t.history.map(h => `<li class="${h.status === 'progress' ? 'p' : h.status === 'complete' ? 'c' : ''}"><time>${fmt(h.at)}</time>${esc(h.text)}</li>`).join('')}
+          ${t.notes.map(n => `<li class="n2"><time>${fmt(n.at)} · internal note</time><b>${esc(n.by)}:</b> ${esc(n.text)}</li>`).join('')}</ul>
+        <div class="row"><label class="sr" for="nTxt">Internal note</label><input class="in" id="nTxt" maxlength="1000" placeholder="Add an internal note (not emailed)" style="flex:1"><button class="btn sm" id="nGo">Add</button></div></div>
+      <div class="mf">${t.status === 'new' ? '<button class="btn go" id="dAct">▶ Start solving</button>' : t.status === 'progress' ? '<button class="btn ok" id="dAct">✓ Mark done</button>' : '<button class="btn" data-close>Close</button>'}</div>`);
+    $('#dAct')?.addEventListener('click', () => { closeModal(); this.ask(t.status === 'new' ? 'progress' : 'complete', t.id); });
+    $('#nGo').addEventListener('click', async () => { const v = $('#nTxt').value.trim(); if (!v) return; try { await call(`tickets/${t.id}/note`, { method: 'POST', body: { text: v } }); await this.refresh(); this.detail(t.id); } catch (e) { toast(e.message); } });
+  },
+  csv() {
+    const cols = ['id', 'status', 'urgency', 'category', 'sub', 'location', 'started', 'name', 'email', 'phone', 'description', 'assigneeName', 'createdAt', 'startedAt', 'completedAt', 'resolution', 'rating'];
+    const cell = v => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; }; // blocks spreadsheet formula injection
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([[cols.join(','), ...this.filtered().map(t => cols.map(c => cell(t[c])).join(','))].join('\n')], { type: 'text/csv' }));
+    a.download = `i-need-hq-${this.tab}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  },
+};
+
+/* ============================ QR CODES ============================ */
+const QR = {
+  open() {
+    const pub = `${location.origin}/r/${ME.org.slug}`;
+    $('#v-qr').innerHTML = `<div class="card pad noprint"><div class="stepq">QR codes for your rooms</div>
+      <div class="stepsub">Print one for each room. Scanning it opens your help page with the location filled in.</div>
+      <div class="note" style="margin-top:12px">Your public help page: <b>${esc(pub)}</b> <button class="btn sm" id="cpPub">Copy</button></div>
+      <label class="f" for="qrLocs">Locations, one per line</label><textarea class="in" id="qrLocs" maxlength="4000">${esc(store.get('ihq.qrlocs', 'Office #22\nConference Room B\n2nd Floor Restroom\nFront Lobby'))}</textarea>
+      <label class="f" for="qrCat">Pre-select a category (optional)</label><select class="in" id="qrCat"><option value="">None</option>${ME.org.categories.map(k => `<option value="${esc(k)}">${esc(catLabel(k))}</option>`).join('')}</select>
+      <div class="row" style="margin-top:14px"><button class="btn pri" id="qrGo">Generate codes</button><button class="btn" id="qrPrint">🖨 Print</button><button class="btn" id="kiosk">🖥 Copy lobby-tablet (kiosk) link</button></div></div>
+      <div class="qrgrid" id="qrOut"></div>`;
+    $('#cpPub').addEventListener('click', () => copy(pub));
+    $('#kiosk').addEventListener('click', () => copy(pub + '?kiosk=1'));
+    $('#qrPrint').addEventListener('click', () => window.print());
+    $('#qrGo').addEventListener('click', () => this.gen());
+    this.gen();
+  },
+  async gen() {
+    const locs = $('#qrLocs').value.split('\n').map(s => s.trim()).filter(Boolean).slice(0, 100), cat = $('#qrCat').value, out = $('#qrOut');
+    store.set('ihq.qrlocs', locs.join('\n')); out.innerHTML = '';
+    for (const l of locs) {
+      try {
+        const r = await call(`qr?loc=${encodeURIComponent(l)}&cat=${encodeURIComponent(cat)}`);
+        const c = document.createElement('div'); c.className = 'card qrcard';
+        // the SVG is generated by our own server from our own URL
+        c.innerHTML = `<img src="/assets/logo.png" alt="I Need HQ"><div class="qr">${r.svg}</div><h4>${esc(l)}</h4><p>Need help here? Scan to report a problem${cat ? ' · ' + esc(catLabel(cat)) : ''}.</p>`;
+        out.appendChild(c);
+      } catch (e) { toast(e.message); break; }
+    }
+  },
+};
+async function copy(text) { try { await navigator.clipboard.writeText(text); toast('Copied'); } catch { toast(text); } }
+
+/* ============================ TEAM ============================ */
+const catBoxes = (name, selected, allowAll = true) => `<div class="catpick">${allowAll ? `<label><input type="checkbox" name="${name}" value="*" ${selected.includes('*') ? 'checked' : ''}> All categories</label>` : ''}${ME.org.categories.map(k => `<label><input type="checkbox" name="${name}" value="${esc(k)}" ${selected.includes(k) ? 'checked' : ''}> ${ICONS[k] || ''} ${esc(catLabel(k))}</label>`).join('')}</div>`;
+const picked = name => $$(`input[name="${name}"]:checked`).map(i => i.value);
+const Team = {
+  async open() {
+    let T; try { T = await call('team'); } catch (e) { $('#v-team').innerHTML = `<div class="note bad">${esc(e.message)}</div>`; return; }
+    const pct = Math.min(100, T.seatsUsed / T.seats * 100);
+    $('#v-team').innerHTML = `<div class="ptop"><h1>Team</h1></div>
+      <div class="split">
+        <div class="card pad"><h3>Seats</h3><div class="seatbar"><i style="width:${pct}%"></i></div><b>${T.seatsUsed} of ${T.seats} seats used</b>
+          <p class="small muted">Every active or invited member (including the owner) uses one seat. ${isOwner() ? '<a href="#billing">Add seats under Billing</a>.' : 'Ask the owner for more seats.'}</p>
+          <h3 style="margin-top:18px">Help page categories</h3><p class="small muted">Requesters only see the categories you turn on.</p>
+          <div class="catpick">${Object.keys(CAT).map(k => `<label><input type="checkbox" name="orgcat" value="${esc(k)}" ${ME.org.categories.includes(k) ? 'checked' : ''}> ${ICONS[k] || ''} ${esc(catLabel(k))}</label>`).join('')}</div>
+          <button class="btn sm" id="saveCats" style="margin-top:10px">Save categories</button></div>
+        <form class="card pad" id="invForm" novalidate><h3>Invite a team member</h3>
+          <label class="f" for="iN">Name</label><input class="in" id="iN" maxlength="80" required>
+          <label class="f" for="iE">Email</label><input class="in" id="iE" type="email" maxlength="254" required>
+          <label class="f" for="iR">Role</label><select class="in" id="iR"><option value="responder">Responder: handles tickets in assigned categories</option>${isOwner() ? '<option value="admin">Admin: also manages team and settings</option>' : ''}</select>
+          <label class="f">Assigned categories</label>${catBoxes('icat', [])}
+          <div class="err" id="iErr" role="alert"></div>
+          <button class="btn pri" style="margin-top:12px" ${T.seatsUsed >= T.seats ? 'disabled' : ''}>Send invite</button>${T.seatsUsed >= T.seats ? '<div class="small muted" style="margin-top:6px">All seats are in use.</div>' : ''}</form>
+      </div>
+      <div class="card" style="margin-top:16px"><div class="scroll"><table><thead><tr><th>Member</th><th>Role</th><th>Categories</th><th>Status</th><th>2-step</th><th>Last sign-in</th><th></th></tr></thead><tbody>
+        ${T.members.map(m => `<tr><td><b>${esc(m.name)}</b><br><span class="small muted">${esc(m.email)}</span></td><td><span class="pill">${esc(m.role)}</span></td>
+          <td>${m.categories.map(c => `<span class="pill" style="margin:2px">${ICONS[c] || ''} ${esc(catLabel(c))}</span>`).join('')}</td>
+          <td><span class="pill ${esc(m.status)}">${esc(m.status)}</span></td><td>${m.mfa ? '✅' : '—'}</td><td class="small">${m.lastLoginAt ? ago(m.lastLoginAt) : '—'}</td>
+          <td>${m.role !== 'owner' && m.id !== ME.user.id ? `<button class="btn sm" data-edit="${esc(m.id)}">Edit</button>` : ''}</td></tr>`).join('')}</tbody></table></div></div>`;
+    $('#saveCats').addEventListener('click', async () => { const c = picked('orgcat'); if (!c.length) return toast('Keep at least one category on.'); try { ME.org = await call('org', { method: 'PATCH', body: { categories: c } }); toast('Help page updated'); } catch (e) { toast(e.message); } });
+    $('#invForm').addEventListener('submit', async e => {
+      e.preventDefault(); $('#iErr').textContent = '';
+      const cats = picked('icat'); if (!cats.length) return ($('#iErr').textContent = 'Assign at least one category.');
+      try { await call('team', { method: 'POST', body: { name: $('#iN').value.trim(), email: $('#iE').value.trim(), role: $('#iR').value, categories: cats } }); toast('Invite sent'); ME = await api('auth/me'); banner(); this.open(); }
+      catch (err) { $('#iErr').textContent = err.message; }
+    });
+    $$('[data-edit]').forEach(b => b.addEventListener('click', () => this.edit(T.members.find(m => m.id === b.dataset.edit))));
+  },
+  edit(m) {
+    modal(`<div class="mh"><div><h2>${esc(m.name)}</h2><div class="muted small">${esc(m.email)}</div></div><button class="x" data-close aria-label="Close">×</button></div>
+      <div class="mb"><label class="f">Assigned categories</label>${catBoxes('ecat', m.categories)}
+        ${isOwner() ? `<label class="f" for="eR">Role</label><select class="in" id="eR"><option value="responder" ${m.role === 'responder' ? 'selected' : ''}>Responder</option><option value="admin" ${m.role === 'admin' ? 'selected' : ''}>Admin</option></select>` : ''}
+        <div class="err" id="eErr" role="alert"></div></div>
+      <div class="mf"><button class="btn danger" id="eDel">Remove</button><button class="btn" id="eDis">${m.status === 'disabled' ? 'Re-enable' : 'Disable access'}</button><button class="btn pri" id="eSave">Save</button></div>`);
+    const run = async (fn, msg) => { try { await fn(); closeModal(); toast(msg); this.open(); } catch (e) { $('#eErr').textContent = e.message; } };
+    $('#eSave').addEventListener('click', () => run(() => call(`team/${m.id}`, { method: 'PATCH', body: { categories: picked('ecat'), ...(isOwner() && { role: $('#eR').value }) } }), 'Member updated'));
+    $('#eDis').addEventListener('click', () => run(() => call(`team/${m.id}`, { method: 'PATCH', body: { status: m.status === 'disabled' ? 'active' : 'disabled' } }), m.status === 'disabled' ? 'Access restored' : 'Access disabled and signed out'));
+    $('#eDel').addEventListener('click', () => { if ($('#eDel').dataset.sure) run(async () => { await call(`team/${m.id}`, { method: 'DELETE', body: {} }); ME = await api('auth/me'); banner(); }, 'Member removed'); else { $('#eDel').dataset.sure = 1; $('#eDel').textContent = 'Click again to remove'; } });
+  },
+};
+
+/* ============================ BILLING (owner) ============================ */
+const Billing = {
+  async open() {
+    let B; try { B = await call('billing'); } catch (e) { $('#v-billing').innerHTML = `<div class="note bad">${esc(e.message)}</div>`; return; }
+    const s = B.subscription, paid = s.plan === 'paid';
+    $('#v-billing').innerHTML = `<div class="ptop"><h1>Billing</h1></div>
+      <div class="split"><div class="card pad"><h3>Your subscription</h3>
+        <p class="small muted">One subscription covers this host. You pay per team seat.</p>
+        <dl class="kv"><dt>Status</dt><dd><span class="pill ${B.active ? 'active' : 'disabled'}">${esc(s.status)}</span></dd>
+          ${s.status === 'trialing' ? `<dt>Trial ends</dt><dd>${fmt(s.trialEndsAt)}</dd>` : ''}${s.currentPeriodEnd ? `<dt>Renews</dt><dd>${fmt(s.currentPeriodEnd)}</dd>` : ''}
+          <dt>Seats</dt><dd>${B.seatsUsed} used of ${s.seats}</dd></dl>
+        <div class="row" style="margin-top:16px">${!paid ? '<button class="btn pri" id="bStart">Start subscription</button>' : ''}${paid && B.mode === 'stripe' ? '<button class="btn" id="bPortal">Manage billing &amp; invoices</button>' : ''}</div>
+        ${B.mode === 'dev' ? '<p class="note warn small" style="margin-top:14px">Development billing mode: no payment is taken. Set the STRIPE_* keys before going live.</p>' : ''}</div>
+      <div class="card pad"><h3>Team seats</h3><p class="small muted">Add seats to invite more responders. You can’t go below the ${B.seatsUsed} seats in use.</p>
+        <div class="row" style="margin-top:10px"><button class="btn" id="sMinus" aria-label="Fewer seats">−</button><input class="in bignum" id="sN" type="number" min="${B.seatsUsed}" max="500" value="${s.seats}" style="width:120px"><button class="btn" id="sPlus" aria-label="More seats">+</button></div>
+        <div class="err" id="sErr" role="alert"></div><button class="btn pri" id="sSave" style="margin-top:12px">Update seats</button></div></div>`;
+    const n = $('#sN');
+    $('#sMinus').addEventListener('click', () => { n.value = Math.max(B.seatsUsed, +n.value - 1); });
+    $('#sPlus').addEventListener('click', () => { n.value = Math.min(500, +n.value + 1); });
+    $('#sSave').addEventListener('click', async () => { try { await call('billing/seats', { method: 'POST', body: { seats: +n.value } }); toast('Seats updated'); ME = await api('auth/me'); banner(); this.open(); } catch (e) { $('#sErr').textContent = e.message; } });
+    $('#bStart')?.addEventListener('click', async () => { try { const r = await call('billing/checkout', { method: 'POST', body: { seats: +n.value } }); if (r.url && r.url.startsWith('https://checkout.stripe.com/')) location.href = r.url; else { toast('Subscription active'); ME = await api('auth/me'); banner(); this.open(); } } catch (e) { toast(e.message); } });
+    $('#bPortal')?.addEventListener('click', async () => { try { const r = await call('billing/portal', { method: 'POST', body: {} }); if (r.url?.startsWith('https://billing.stripe.com/')) location.href = r.url; } catch (e) { toast(e.message); } });
+  },
+};
+
+/* ============================ SECURITY ============================ */
+const Sec = {
+  async open() {
+    let sessions = []; try { sessions = await call('auth/sessions'); } catch {}
+    $('#v-security').innerHTML = `<div class="ptop"><h1>Security</h1></div><div class="split">
+      <form class="card pad" id="pwForm" novalidate><h3>Change password</h3>
+        <input type="email" autocomplete="username" value="${esc(ME.user.email)}" hidden>
+        <label class="f" for="pC">Current password</label><input class="in" id="pC" type="password" autocomplete="current-password" required>
+        <label class="f" for="pN">New password</label><input class="in" id="pN" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
+        <div class="err" id="pErr" role="alert"></div><button class="btn pri" style="margin-top:12px">Update password</button>
+        <p class="small muted">Changing your password signs out your other devices.</p></form>
+      <div class="card pad"><h3>Two-step verification ${ME.user.mfa ? '<span class="pill active">On</span>' : '<span class="pill">Off</span>'}</h3>
+        <p class="small muted">Adds a 6-digit code from an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, Authy) at sign-in.${isStaff() ? ' Strongly recommended for owners and admins.' : ''}</p>
+        ${ME.user.mfa ? `<label class="f" for="dP">Password</label><input class="in" id="dP" type="password" autocomplete="current-password"><label class="f" for="dC">Code</label><input class="in" id="dC" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
+          <div class="err" id="mErr" role="alert"></div><button class="btn danger" id="mOff" style="margin-top:12px">Turn off</button>` : '<button class="btn pri" id="mOn">Set up two-step verification</button>'}</div></div>
+      <div class="card pad" style="margin-top:16px"><div class="row" style="justify-content:space-between"><h3>Where you’re signed in</h3><button class="btn sm danger" id="outAll">Sign out everywhere</button></div>
+        <div class="scroll"><table><thead><tr><th>Device</th><th>IP</th><th>Signed in</th><th>Last active</th></tr></thead><tbody>
+        ${sessions.map(s => `<tr><td>${esc(s.ua.slice(0, 70))}${s.current ? ' <span class="pill active">this device</span>' : ''}</td><td>${esc(s.ip)}</td><td>${fmt(s.createdAt)}</td><td>${ago(s.lastSeen)}</td></tr>`).join('')}</tbody></table></div></div>`;
+    $('#pwForm').addEventListener('submit', async e => { e.preventDefault(); try { await call('auth/password', { method: 'POST', body: { current: $('#pC').value, next: $('#pN').value } }); toast('Password updated'); this.open(); } catch (err) { $('#pErr').textContent = err.message; } });
+    $('#outAll').addEventListener('click', async () => { try { await call('auth/logout-all', { method: 'POST', body: {} }); } catch {} ME = null; authView('login', 'You were signed out on all devices.'); });
+    $('#mOff')?.addEventListener('click', async () => { try { await call('auth/mfa/disable', { method: 'POST', body: { password: $('#dP').value, code: $('#dC').value.trim() } }); ME.user.mfa = false; toast('Two-step verification is off'); this.open(); } catch (e) { $('#mErr').textContent = e.message; } });
+    $('#mOn')?.addEventListener('click', async () => {
+      try {
+        const r = await call('auth/mfa/setup', { method: 'POST', body: {} });
+        modal(`<div class="mh"><h2>Set up two-step verification</h2><button class="x" data-close aria-label="Close">×</button></div>
+          <div class="mb"><p>1. Scan this with your authenticator app.</p><div style="display:grid;place-items:center">${r.svg}</div>
+          <p class="small muted">Can’t scan? Enter this key: <code style="overflow-wrap:anywhere">${esc(r.secret.replace(/(.{4})/g, '$1 ').trim())}</code></p>
+          <p>2. Enter the 6-digit code it shows.</p><input class="in bignum" id="eC" inputmode="numeric" maxlength="6" autocomplete="one-time-code"><div class="err" id="eErr" role="alert"></div></div>
+          <div class="mf"><button class="btn ghost" data-close>Cancel</button><button class="btn pri" id="eGo">Turn on</button></div>`);
+        $('#eGo').addEventListener('click', async () => { try { await call('auth/mfa/enable', { method: 'POST', body: { code: $('#eC').value.trim() } }); closeModal(); ME.user.mfa = true; toast('Two-step verification is on'); banner(); this.open(); } catch (e) { $('#eErr').textContent = e.message; } });
+      } catch (e) { toast(e.message); }
+    });
+  },
+};
+
+/* ============================ ACTIVITY (audit log) ============================ */
+const Activity = {
+  async open() {
+    let A; try { A = await call('audit'); } catch (e) { $('#v-activity').innerHTML = `<div class="note bad">${esc(e.message)}</div>`; return; }
+    $('#v-activity').innerHTML = `<div class="ptop"><h1>Activity log</h1>${A.intact ? '<span class="pill active">✓ Log verified, no tampering</span>' : '<span class="pill high">⚠ Log integrity check failed</span>'}</div>
+      <div class="card"><div class="scroll"><table><thead><tr><th>When</th><th>Who</th><th>What</th><th>Target</th><th>IP</th></tr></thead><tbody>
+      ${A.entries.map(a => `<tr><td class="small">${fmt(a.at)}</td><td class="small">${esc(a.actor)}</td><td><b>${esc(a.action)}</b>${a.detail ? `<div class="small muted">${esc(a.detail)}</div>` : ''}</td><td class="small">${esc(a.target)}</td><td class="small muted">${esc(a.ip)}</td></tr>`).join('')}
+      </tbody></table></div></div>`;
+  },
+};
+
+/* ============================ BOOT ============================ */
+(async () => {
+  // one-time links arrive in the URL fragment (never sent to servers or logs); read then strip them
+  const m = location.hash.match(/^#(verify|invite|reset)=([\w-]{20,100})$/);
+  if (m) {
+    history.replaceState(null, '', '/app');
+    const [, kind, token] = m;
+    if (kind === 'verify') { try { await api('auth/verify', { method: 'POST', body: { token } }); toast('Email confirmed. Welcome!'); return start(); } catch (e) { return authView('login', e.message); } }
+    if (kind === 'reset') return authView('reset', '', { token });
+    if (kind === 'invite') { try { const i = await api('auth/invite-info?token=' + encodeURIComponent(token)); return authView('invite', '', { token, ...i }); } catch (e) { return authView('login', e.message); } }
+  }
+  start();
+})();
+}
