@@ -1,5 +1,7 @@
 # I Need HQ
 
+[![Security tests](https://github.com/Mace2021/i-need-hq/actions/workflows/security.yml/badge.svg)](https://github.com/Mace2021/i-need-hq/actions/workflows/security.yml)
+
 **One button to get help, for any team in any industry.**
 Hosts (organizations) subscribe once, add team members as seats, and assign each member categories (Tech, Building…). Requesters scan a QR code, tap one button, type or record the problem, and get an email at every step: **Received → In progress → Complete**.
 
@@ -37,6 +39,14 @@ npm start         # → http://localhost:3000
 2. Without email set up, the **confirmation link prints in the terminal**. Open it to activate.
 3. You land in the **Response portal**. Visit **Team** to invite members and assign categories (invite links also print in the terminal), and **QR codes** to print room codes.
 4. Your public help page is `http://localhost:3000/r/<your-host-link>` (shown on the QR codes tab).
+
+## Automatic checks
+Every push and pull request runs `.github/workflows/security.yml`:
+- the 12 security & flow tests on Node 20 and 22
+- `npm audit` (fails on moderate+ vulnerabilities) and npm package-signature verification
+- a scan that blocks committed secrets (`.env`, keys, data files)
+
+It also re-runs every Monday to catch newly published vulnerabilities. Dependabot opens weekly update PRs.
 
 ## Who can see what
 
