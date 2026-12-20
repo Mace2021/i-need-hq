@@ -39,21 +39,20 @@ id ihq >/dev/null 2>&1 || useradd --system --home "$APP" --shell /usr/sbin/nolog
 install -d -m 700 -o ihq -g ihq "$DATA"
 install -d -m 700 /etc/i-need-hq
 
-say "Read-only GitHub deploy key"
-if [ ! -f "$KEYF" ]; then ssh-keygen -q -t ed25519 -N '' -C "ihq-server-readonly" -f "$KEYF"; fi
-export GIT_SSH_COMMAND="ssh -i $KEYF -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-if ! git ls-remote "$REPO" >/dev/null 2>&1; then
-  echo
-  echo "Add this key to GitHub → Mace2021/i-need-hq → Settings → Deploy keys (read-only, leave 'Allow write' OFF):"
-  echo
-  cat "$KEYF.pub"
-  echo
-  echo "Then run this same command again."
-  exit 2
+if [ -n "${IHQ_SRC:-}" ] && [ -d "$IHQ_SRC" ]; then
+  say "Install the app from the uploaded copy"
+  rm -rf "$APP.new" && cp -a "$IHQ_SRC" "$APP.new" && rm -rf "$APP" && mv "$APP.new" "$APP"
+else
+  say "Read-only GitHub deploy key"
+  if [ ! -f "$KEYF" ]; then ssh-keygen -q -t ed25519 -N '' -C "ihq-server-readonly" -f "$KEYF"; fi
+  export GIT_SSH_COMMAND="ssh -i $KEYF -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+  if ! git ls-remote "$REPO" >/dev/null 2>&1; then
+    echo; echo "Add this key to GitHub → Mace2021/i-need-hq → Settings → Deploy keys (read-only):"; echo
+    cat "$KEYF.pub"; echo; echo "Then run this same command again."; exit 2
+  fi
+  say "Download the app"
+  if [ -d "$APP/.git" ]; then git -C "$APP" pull -q --ff-only; else rm -rf "$APP"; git clone -q --depth 1 "$REPO" "$APP"; fi
 fi
-
-say "Download the app"
-if [ -d "$APP/.git" ]; then git -C "$APP" pull -q --ff-only; else rm -rf "$APP"; git clone -q --depth 1 "$REPO" "$APP"; fi
 cd "$APP" && npm ci --omit=dev --ignore-scripts --silent
 chown -R root:root "$APP"; chmod -R go-w "$APP"
 
