@@ -395,12 +395,12 @@ app.post('/api/public/org/:slug/tickets', S.limit('ticket-ip', 30, 10 * 60e3), S
   if (t.name.length < 2) return fail(res, 400, 'Enter your name.');
   if (!emailOk(t.email)) return fail(res, 400, 'Enter a valid email.');
   if (t.location.length < 2) return fail(res, 400, 'Enter a location.');
-  const photo = S.parseUpload(b.photo, 'photo'), audio = S.parseUpload(b.audio, 'audio');
-  for (const x of [photo, audio]) if (x?.error) return fail(res, 400, x.error);
-  if (!t.description && !t.transcript && !audio) return fail(res, 400, 'Describe the issue or record a voice note.');
+  // Voice input is speech-to-text in the browser: only text arrives. Audio files are not accepted.
+  const photo = S.parseUpload(b.photo, 'photo');
+  if (photo?.error) return fail(res, 400, photo.error);
+  if (!t.description && !t.transcript) return fail(res, 400, 'Describe the issue in a few words.');
   const attachments = {};
   if (photo) attachments.photo = { id: store.putBlob(photo.buf), mime: photo.mime };
-  if (audio) attachments.audio = { id: store.putBlob(audio.buf), mime: audio.mime };
   const code = newTrackCode();
   let ticket;
   store.tx(d => {

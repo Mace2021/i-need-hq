@@ -3,7 +3,7 @@
 [![Security tests](https://github.com/Mace2021/i-need-hq/actions/workflows/security.yml/badge.svg)](https://github.com/Mace2021/i-need-hq/actions/workflows/security.yml)
 
 **One button to get help, for any team in any industry.**
-Hosts (organizations) subscribe once, add team members as seats, and assign each member categories (Tech, Building…). Requesters scan a QR code, tap one button, type or record the problem, and get an email at every step: **Received → In progress → Complete**.
+Hosts (organizations) subscribe once, add team members as seats, and assign each member categories (Tech, Building…). Requesters scan a QR code, tap one button, type or speak the problem (speech becomes text), and get an email at every step: **Received → In progress → Complete**.
 
 ```
 INeed/
@@ -93,4 +93,4 @@ See **docs/SECURITY.md** for the full launch checklist.
 - **Logs:** `ssh -i ~/.ssh/ihq ubuntu@<server-ip> sudo journalctl -u i-need-hq -n 100`
 
 ## Microphone & camera
-Recording asks first: I Need HQ explains why it needs the mic, then the browser asks for permission. If permission is blocked, the page shows how to re-enable it, and typing always works. The mic turns off as soon as recording stops. Recording requires HTTPS (or localhost).
+Voice input is **dictation only**: the 🎙 button in the description box turns speech into text, using the browser's own speech-to-text (Safari/Chrome/Edge), and the text lands in the box where the requester can edit it. **No audio is recorded, stored or uploaded**; the server doesn't accept audio files at all. The first tap explains this, then the browser asks for the microphone. If it's blocked, the page shows how to allow it (iPhone also needs Siri & Dictation on), and typing always works. The mic is on only while the ■ button shows. Browsers without speech-to-text (e.g. Firefox) don't show the button and suggest the phone keyboard's 🎙 key instead.

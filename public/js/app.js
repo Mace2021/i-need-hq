@@ -207,7 +207,7 @@ const Portal = {
       else sla = `<span class="sla">fixed in ${dur(new Date(t.completedAt) - new Date(t.createdAt))}${t.rating ? ' · ' + '★'.repeat(t.rating) : ''}</span>`;
       return `<div class="card tk" data-id="${esc(t.id)}" tabindex="0" role="button"><div class="id">${esc(t.id)}</div>
         <div><div class="t">${ICONS[t.category] || ''} ${esc(t.sub)} — ${esc(t.location)}</div>
-        <div class="meta"><span>${esc(t.name)}</span><span>${t.method === 'record' ? '🎙 voice' : '⌨️ typed'}${t.hasPhoto ? ' · 📷' : ''}</span><span>started ${esc(t.started.toLowerCase())}</span><span>${t.status === 'new' ? 'reported ' + ago(t.createdAt) : 'by ' + esc(t.assigneeName)}</span></div></div>
+        <div class="meta"><span>${esc(t.name)}</span><span>${t.method === 'record' ? '🎙 spoken' : '⌨️ typed'}${t.hasPhoto ? ' · 📷' : ''}</span><span>started ${esc(t.started.toLowerCase())}</span><span>${t.status === 'new' ? 'reported ' + ago(t.createdAt) : 'by ' + esc(t.assigneeName)}</span></div></div>
         <div class="right"><span class="pill ${esc(t.urgency)}">${URG[t.urgency].label}</span>${sla}
         ${t.status === 'new' ? `<button class="btn sm go" data-act="progress" data-id="${esc(t.id)}">Start</button>` : t.status === 'progress' ? `<button class="btn sm ok" data-act="complete" data-id="${esc(t.id)}">Done</button>` : ''}</div></div>`;
     }).join('');

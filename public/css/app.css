@@ -244,3 +244,11 @@ dialog::backdrop{background:rgba(1,28,85,.45)}
 #scanMsg.bad{color:var(--high)}
 .btn.small{min-height:34px;padding:6px 12px;font-size:14px}
 .scanok{margin-top:12px;padding:12px 14px;border-radius:12px;background:#e8f8ef;color:#0b6b3a;font-weight:600}
+
+/* dictation: mic button inside the description box */
+.dict{position:relative}
+.dict textarea{padding-right:64px;min-height:120px}
+.dictbtn{position:absolute;right:10px;bottom:10px;width:46px;height:46px;border-radius:50%;border:none;background:var(--blue);color:#fff;font-size:20px;cursor:pointer;box-shadow:var(--shadow)}
+.dictbtn.live{background:var(--high);animation:pulse 1.2s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(220,38,38,.5)}70%{box-shadow:0 0 0 12px rgba(220,38,38,0)}100%{box-shadow:0 0 0 0 rgba(220,38,38,0)}}
+#dicts{margin-top:6px}

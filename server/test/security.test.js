@@ -219,3 +219,15 @@ test('QR scan support: public org info carries its help code; decoder and worker
   assert.match(pp, /camera=\(self\)/, 'camera only for this site');
 });
 
+
+test('voice input is text only: audio files are never accepted or stored', async () => {
+  const fakeAudio = 'data:audio/mp4;base64,' + Buffer.from('....ftypM4A fake audio').toString('base64');
+  const r = await ticket(A.org.slug, A.org.id, { method: 'record', description: 'Spoken: the projector in room 4 is dead', audio: fakeAudio });
+  assert.equal(r.s, 201, JSON.stringify(r.b));
+  const list = await A.c('GET', '/api/tickets');
+  const t = list.b.tickets.find(x => x.id === r.b.id);
+  assert.equal(t.hasAudio, false, 'no audio attachment kept');
+  assert.equal(t.description, 'Spoken: the projector in room 4 is dead');
+  const empty = await ticket(A.org.slug, A.org.id, { description: '', audio: fakeAudio });
+  assert.equal(empty.s, 400, 'audio alone is not a report');
+});

@@ -15,7 +15,7 @@ const W = {
     if (!ORG && !(await Org.pick())) return;
     const me = kiosk ? {} : store.get('ihq.me', {});
     this.d = { name: me.name || '', email: me.email || '', phone: me.phone || '', remember: !kiosk && me.remember !== false,
-      category: CATS[params.get('cat')] ? params.get('cat') : '', sub: '', method: 'type', description: '', transcript: '', audio: '', photo: '',
+      category: CATS[params.get('cat')] ? params.get('cat') : '', sub: '', spoke: false, description: '', photo: '',
       location: params.get('loc') || '', started: 'Just now', urgency: 'medium' };
     this.step = this.d.name && emailOk(this.d.email) ? (this.d.category ? 2 : 1) : 0;
     this.remembered = this.step > 0;
@@ -40,9 +40,10 @@ const W = {
     if (s === 'sub') { const c = CATS[d.category];
       h = `<div class="stepq">${ICONS[d.category] || ''} ${esc(c.label)}: what exactly?</div><div class="chips" style="margin-top:16px">${c.subs.map(x => `<button type="button" class="chip ${d.sub === x ? 'on' : ''}" data-sub="${esc(x)}">${esc(x)}</button>`).join('')}</div>`; }
     if (s === 'details') h = `<div class="stepq">Tell us what’s happening</div><div class="stepsub">${esc(CATS[d.category].label)} › <b>${esc(d.sub)}</b></div>
-      <div class="seg"><button type="button" class="tile ${d.method === 'type' ? 'on' : ''}" data-m="type"><span class="ic">⌨️</span>Type it</button>
-      <button type="button" class="tile ${d.method === 'record' ? 'on' : ''}" data-m="record"><span class="ic">🎙</span>Record it</button></div>
-      <div id="mbox"></div>
+      <label class="f" for="fdesc">Describe the problem</label>
+      <div class="dict"><textarea class="in" id="fdesc" maxlength="3000" placeholder="${Mic.supported() ? 'Type here, or tap 🎙 and speak. Your words appear here as text.' : 'e.g. The Wi-Fi keeps dropping every few minutes.'}">${esc(d.description)}</textarea>
+      ${Mic.supported() ? `<button type="button" class="dictbtn ${Mic.on ? 'live' : ''}" id="dictb" aria-pressed="${Mic.on}" aria-label="${Mic.on ? 'Stop speaking' : 'Speak instead of typing'}">${Mic.on ? '■' : '🎙'}</button>` : ''}</div>
+      <div class="muted small" id="dicts" role="status">${Mic.supported() ? (Mic.on ? 'Listening… speak now. Tap ■ when you’re done.' : 'Tap 🎙 to speak instead of typing. Only text is sent; no audio is recorded.') : 'Tip: use the 🎙 key on your phone’s keyboard to dictate.'}</div>
       <label class="f">Add a photo <span class="muted">(optional)</span></label>
       <div class="photo">${d.photo ? `<img src="${esc(d.photo)}" alt="Attached photo"><button type="button" class="btn sm" id="rmphoto">Remove</button>` : `<label class="btn sm">📷 Take or choose photo<input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" id="photoIn" hidden></label>`}</div>
       <div class="err" id="ferr" role="alert"></div>`;
@@ -56,7 +57,7 @@ const W = {
       <dl class="review">
         <dt>You</dt><dd data-go="0">${esc(d.name)} · ${esc(d.email)}${d.phone ? ' · ' + esc(d.phone) : ''}</dd>
         <dt>Issue</dt><dd data-go="1">${ICONS[d.category] || ''} ${esc(c.label)} › ${esc(d.sub)}</dd>
-        <dt>Details</dt><dd data-go="3">${d.method === 'record' ? `🎙 Voice note${d.transcript ? `<br><span class="muted">“${esc(d.transcript)}”</span>` : ''}` : esc(d.description)}${d.photo ? '<br>📷 Photo attached' : ''}</dd>
+        <dt>Details</dt><dd data-go="3">${esc(d.description)}${d.photo ? '<br>📷 Photo attached' : ''}</dd>
         <dt>Location</dt><dd data-go="4">${esc(d.location)}</dd><dt>Started</dt><dd data-go="4">${esc(d.started)}</dd>
         <dt>Urgency</dt><dd data-go="4"><span class="pill ${d.urgency}">${URG[d.urgency].label}</span></dd></dl>
       ${d.urgency === 'high' && d.category === 'safety' ? '<p class="note bad" style="margin-top:16px">If anyone is in danger, call emergency services now. This form is not monitored around the clock.</p>' : ''}
@@ -68,30 +69,19 @@ const W = {
     if (s === 'contact') setTimeout(() => $('#fn').focus(), 50);
     $$('[data-cat]', b).forEach(el => el.addEventListener('click', () => { if (d.category !== el.dataset.cat) d.sub = ''; d.category = el.dataset.cat; this.go(1); }));
     $$('[data-sub]', b).forEach(el => el.addEventListener('click', () => { d.sub = el.dataset.sub; this.go(1); }));
-    $$('[data-m]', b).forEach(el => el.addEventListener('click', () => { this.saveDetails(); if (el.dataset.m === 'record') Mic.choose(); else { d.method = 'type'; this.render(); } }));
     $$('[data-when]', b).forEach(el => el.addEventListener('click', () => { d.location = $('#floc').value; d.started = el.dataset.when; this.render(); }));
     $$('[data-u]', b).forEach(el => el.addEventListener('click', () => { d.location = $('#floc').value; d.urgency = el.dataset.u; this.render(); }));
     $$('[data-go]', b).forEach(el => el.addEventListener('click', () => { this.step = +el.dataset.go; this.render(); }));
     $('#notme')?.addEventListener('click', e => { e.preventDefault(); store.del('ihq.me'); Object.assign(d, { name: '', email: '', phone: '' }); this.step = 0; this.remembered = false; this.render(); });
     if (s === 'details') {
-      this.renderMethod();
+      $('#fdesc').addEventListener('input', e => { d.description = e.target.value; });
+      $('#dictb')?.addEventListener('click', () => Mic.toggle());
       $('#photoIn')?.addEventListener('change', e => this.loadPhoto(e.target.files[0]));
       $('#rmphoto')?.addEventListener('click', () => { this.saveDetails(); d.photo = ''; this.render(); });
     }
     if (s === 'where') { const f = $('#floc'); f.addEventListener('input', () => { d.location = f.value; }); f.addEventListener('blur', () => this.checkDup()); if (!d.location) setTimeout(() => f.focus(), 50); this.checkDup(); }
   },
-  renderMethod() {
-    const d = this.d, box = $('#mbox'); if (!box) return;
-    if (d.method === 'type') { box.innerHTML = `<label class="f" for="fdesc">Describe the problem</label><textarea class="in" id="fdesc" maxlength="3000" placeholder="e.g. The Wi-Fi keeps dropping every few minutes.">${esc(d.description)}</textarea>`; return; }
-    box.innerHTML = `<div class="rec"><button type="button" class="recbtn ${Mic.on ? 'live' : ''}" id="recb" aria-label="${Mic.on ? 'Stop recording' : 'Start recording'}">${Mic.on ? '■' : '●'}</button>
-      <div style="flex:1"><b id="rect">${Mic.on ? 'Recording… tap to stop' : d.audio ? 'Voice note recorded ✓' : 'Tap the red button to record'}</b>
-      <div class="muted small" id="recs">${d.audio ? 'Tap again to re-record.' : 'Up to 2 minutes. The microphone is only on while recording.'}</div>
-      ${d.audio ? `<audio controls src="${esc(d.audio)}" style="width:100%;margin-top:8px;height:36px"></audio>` : ''}</div></div>
-      <label class="f" for="ftr">Transcript or notes <span class="muted">(you can edit this)</span></label>
-      <textarea class="in" id="ftr" style="min-height:80px" maxlength="3000">${esc(d.transcript)}</textarea>`;
-    $('#recb').addEventListener('click', () => Mic.toggle());
-  },
-  saveDetails() { const a = $('#fdesc'); if (a) this.d.description = a.value.trim(); const t = $('#ftr'); if (t) this.d.transcript = t.value.trim(); },
+  saveDetails() { const a = $('#fdesc'); if (a) this.d.description = a.value.trim(); },
   loadPhoto(file) {
     if (!file) return; this.saveDetails();
     if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return toast('Please choose a JPG, PNG, or WebP photo.');
@@ -127,24 +117,22 @@ const W = {
       if (d.phone && d.phone.replace(/\D/g, '').length < 7) return e('That phone number looks too short.');
       if (d.remember) store.set('ihq.me', { name: d.name, email: d.email, phone: d.phone, remember: true }); else store.del('ihq.me');
     }
-    if (s === 'details') { this.saveDetails(); if (Mic.on) return e('Stop the recording first.');
-      if (d.method === 'type' && d.description.length < 3) return e('Add a few words about the problem.');
-      if (d.method === 'record' && !d.audio && d.transcript.length < 3) return e('Record a voice note, or type a note in the box.'); }
+    if (s === 'details') { if (Mic.on) Mic.stop(); this.saveDetails();
+      if (d.description.length < 3) return e(Mic.supported() ? 'Add a few words about the problem: type them, or tap 🎙 and speak.' : 'Add a few words about the problem.'); }
     if (s === 'where') { d.location = $('#floc').value.trim(); if (d.location.length < 2) return e('Where is the problem? For example, Office #22.'); }
     return true;
   },
   go(n) {
     if (n > 0 && !this.validate()) return;
     if (n < 0 && this.step === 0) { show('v-home'); return; }
-    if (n < 0 && this.step === 3 && Mic.on) Mic.stop();
+    if (Mic.on) Mic.stop();
     this.step = Math.max(0, Math.min(this.steps.length - 1, this.step + n)); this.render();
   },
   async submit() {
     const d = this.d, btn = $('#wnext'); btn.disabled = true; btn.textContent = 'Sending securely…';
     try {
       const pow = await Pow.get();
-      const body = { name: d.name, email: d.email, phone: d.phone, category: d.category, sub: d.sub, method: d.method,
-        description: d.method === 'type' ? d.description : '', transcript: d.method === 'record' ? d.transcript : '', audio: d.method === 'record' ? d.audio : '',
+      const body = { name: d.name, email: d.email, phone: d.phone, category: d.category, sub: d.sub, method: d.spoke ? 'record' : 'type', description: d.description,
         photo: d.photo, location: d.location, started: d.started, urgency: d.urgency, website: $('#hpField').value, ...pow };
       const r = await api(`public/org/${slug}/tickets`, { method: 'POST', body });
       Done.show({ ...r, email: d.email });
@@ -158,64 +146,66 @@ $('#wizForm').addEventListener('submit', e => { e.preventDefault(); W.steps[W.st
 $('#wback').addEventListener('click', () => W.go(-1));
 $('#bigbtn').addEventListener('click', () => W.start());
 
-/* ---------------- microphone: explain first, then ask the browser, handle every answer ---------------- */
+/* ---------------- dictation: speech becomes text in the description box (no audio is recorded or sent) ---------------- */
 const Mic = {
-  on: false, mr: null, chunks: [], sr: null, timer: null, stream: null,
-  async state() { try { return (await navigator.permissions.query({ name: 'microphone' })).state; } catch { return 'unknown'; } },
-  async choose() {
-    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-      modal(`<div class="mh"><h2>Recording isn’t available here</h2><button class="x" data-close aria-label="Close">×</button></div>
-        <div class="mb"><p>This browser or connection doesn’t allow microphone access (recording needs a secure https:// page). Please type your report instead.</p></div>
-        <div class="mf"><button class="btn pri" data-close>Type instead</button></div>`);
-      W.d.method = 'type'; W.render(); return;
-    }
-    const st = await this.state();
-    if (st === 'denied') return this.blocked();
-    if (st === 'granted') { W.d.method = 'record'; W.render(); return; }
-    modal(`<div class="mh"><div><h2>🎙 Allow the microphone?</h2></div><button class="x" data-close aria-label="Close">×</button></div>
-      <div class="mb"><p>To record your report, ${esc(ORG.name)} needs to use your microphone. Your browser will ask for permission next.</p>
+  on: false, sr: null, base: '', finals: '', restarts: 0,
+  SR: () => window.SpeechRecognition || window.webkitSpeechRecognition,
+  supported() { return !!(this.SR() && window.isSecureContext); },
+  status(t) { const el = $('#dicts'); if (el) el.textContent = t; },
+  paint() { const b = $('#dictb'); if (!b) return; b.classList.toggle('live', this.on); b.textContent = this.on ? '■' : '🎙';
+    b.setAttribute('aria-pressed', this.on); b.setAttribute('aria-label', this.on ? 'Stop speaking' : 'Speak instead of typing');
+    this.status(this.on ? 'Listening… speak now. Tap ■ when you’re done.' : 'Tap 🎙 to speak instead of typing. Only text is sent; no audio is recorded.'); },
+  toggle() { this.on ? this.stop() : this.ask(); },
+  /** First time on this device: say what will happen before the browser's own permission prompt. */
+  ask() {
+    if (store.get('ihq.micok', false)) return this.start();
+    modal(`<div class="mh"><div><h2>🎙 Speak your report?</h2></div><button class="x" data-close aria-label="Close">×</button></div>
+      <div class="mb"><p>Your browser will ask to use the microphone. What you say is turned into text in the description box, where you can check and edit it.</p>
       <ul class="small" style="color:var(--ink2);padding-left:18px">
-        <li>The microphone is only on while the red record button is active.</li>
-        <li>Your recording is sent only with this ticket, to ${esc(ORG.name)}’s response team.</li>
-        <li>Live transcription, if your browser offers it, uses your browser’s speech service.</li></ul></div>
-      <div class="mf"><button class="btn ghost" id="micNo">Not now, I’ll type</button><button class="btn pri" id="micYes">Allow microphone</button></div>`);
-    $('#micNo').addEventListener('click', () => { closeModal(); W.d.method = 'type'; W.render(); });
-    $('#micYes').addEventListener('click', async () => {
-      closeModal();
-      try { const s = await navigator.mediaDevices.getUserMedia({ audio: true }); s.getTracks().forEach(t => t.stop()); W.d.method = 'record'; W.render(); toast('Microphone ready. Tap the red button to record.'); }
-      catch (e) { e.name === 'NotAllowedError' ? this.blocked() : (toast('No microphone was found. Please type instead.'), W.d.method = 'type', W.render()); }
-    });
+        <li>No audio is recorded, saved, or sent to ${esc(ORG.name)}: only the text you see.</li>
+        <li>The microphone is on only while the ■ button shows. Tap it to stop.</li>
+        <li>Speech-to-text is done by your browser’s own speech service (Apple or Google).</li></ul></div>
+      <div class="mf"><button class="btn ghost" data-close>I’ll type</button><button class="btn pri" id="micYes">Start speaking</button></div>`);
+    $('#micYes').addEventListener('click', () => { closeModal(); store.set('ihq.micok', true); this.start(); });
   },
+  start() {
+    const f = $('#fdesc'); if (!f || this.on) return;
+    const SR = this.SR(); this.sr = new SR();
+    this.sr.continuous = true; this.sr.interimResults = true; this.sr.lang = navigator.language || 'en-US';
+    this.base = f.value.trim() ? f.value.replace(/\s+$/, '') + ' ' : ''; this.finals = ''; this.restarts = 0;
+    this.sr.onresult = e => {
+      let interim = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i]; if (r.isFinal) this.finals += r[0].transcript.trim() + ' '; else interim += r[0].transcript;
+      }
+      const el = $('#fdesc'); if (!el) return;
+      let said = this.finals + interim;
+      if (!this.base.trim() || /[.!?]\s*$/.test(this.base)) said = said.replace(/^\s*\S/, ch => ch.toUpperCase());   // new sentence → capital letter
+      el.value = (this.base + said).slice(0, 3000); W.d.description = el.value; W.d.spoke = true;
+    };
+    this.sr.onerror = e => {
+      if (e.error === 'no-speech' || e.error === 'aborted') return;
+      this.on = false; this.paint();
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { store.del('ihq.micok'); this.blocked(); }
+      else this.status(e.error === 'network' ? 'Speech-to-text needs an internet connection. Please type instead.' : 'Couldn’t hear that. Tap 🎙 to try again, or type.');
+    };
+    // Safari/Chrome stop listening after a pause: carry on until the person taps ■ (up to 2 minutes)
+    this.sr.onend = () => {
+      if (this.on && this.restarts++ < 20 && Date.now() - this.t0 < 120e3) { const el = $('#fdesc'); this.base = el && el.value.trim() ? el.value.replace(/\s+$/, '') + ' ' : ''; this.finals = ''; try { this.sr.start(); return; } catch {} }
+      this.on = false; this.paint(); const el = $('#fdesc'); if (el) { el.value = el.value.trim(); W.d.description = el.value; }
+    };
+    try { this.sr.start(); } catch { return this.status('Couldn’t start speech-to-text. Please type instead.'); }
+    this.on = true; this.t0 = Date.now(); this.paint();
+  },
+  stop() { this.on = false; try { this.sr?.stop(); } catch {} this.paint(); },
   blocked() {
     modal(`<div class="mh"><h2>Microphone is blocked</h2><button class="x" data-close aria-label="Close">×</button></div>
-      <div class="mb"><p>Your browser is blocking the microphone for this page. To record, allow it in your browser settings:</p>
-      <ul class="small" style="color:var(--ink2);padding-left:18px"><li><b>Chrome / Edge:</b> tap the icon left of the address bar → Microphone → Allow.</li>
-      <li><b>Safari (iPhone):</b> tap “aA” in the address bar → Website Settings → Microphone → Allow.</li><li><b>Firefox:</b> click the microphone icon in the address bar → remove the block.</li></ul>
-      <p class="small muted">Or just type your report. It works just as well.</p></div>
+      <div class="mb"><p>Your browser is blocking the microphone or speech-to-text for this page. To speak your report, allow it:</p>
+      <ul class="small" style="color:var(--ink2);padding-left:18px"><li><b>iPhone (Safari):</b> tap “aA” in the address bar → Website Settings → Microphone → Allow. Speech-to-text also needs Siri &amp; Dictation turned on (Settings → Siri).</li>
+      <li><b>Chrome / Edge:</b> tap the icon left of the address bar → Microphone → Allow.</li></ul>
+      <p class="small muted">Or just type. It works just as well.</p></div>
       <div class="mf"><button class="btn pri" data-close>Type instead</button></div>`);
-    W.d.method = 'type'; W.render();
   },
-  toggle() { this.on ? this.stop() : this.start(); },
-  async start() {
-    const d = W.d;
-    try { this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
-    catch (e) { return e.name === 'NotAllowedError' ? this.blocked() : toast('Microphone unavailable.'); }
-    this.chunks = []; this.mr = new MediaRecorder(this.stream);
-    this.mr.ondataavailable = e => e.data.size && this.chunks.push(e.data);
-    this.mr.onstop = () => {
-      this.stream.getTracks().forEach(t => t.stop()); // release the mic right away
-      const blob = new Blob(this.chunks, { type: this.mr.mimeType || 'audio/webm' });
-      if (blob.size > 7.5 * 1024 * 1024) { toast('That recording is too long. Please keep it under 2 minutes.'); return; }
-      const fr = new FileReader(); fr.onload = () => { d.audio = fr.result; W.saveDetails(); W.renderMethod(); }; fr.readAsDataURL(blob);
-    };
-    this.mr.start(); this.on = true; const t0 = Date.now(); W.saveDetails(); W.renderMethod();
-    this.timer = setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000); const el = $('#recs'); if (el) el.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} recording`; if (s >= 120) this.stop(); }, 250);
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (SR) { const base = d.transcript ? d.transcript + ' ' : ''; this.sr = new SR(); this.sr.continuous = true; this.sr.interimResults = true; this.sr.lang = navigator.language || 'en-US';
-      this.sr.onresult = e => { let txt = ''; for (const r of e.results) txt += r[0].transcript; const f = $('#ftr'); if (f) f.value = base + txt; };
-      try { this.sr.start(); } catch {} }
-  },
-  stop() { this.on = false; clearInterval(this.timer); try { this.sr?.stop(); } catch {} if (this.mr?.state !== 'inactive') this.mr?.stop(); W.saveDetails(); },
 };
 
 /* ---------------- done ---------------- */
