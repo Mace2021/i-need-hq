@@ -18,6 +18,16 @@ app.disable('x-powered-by');
 app.set('trust proxy', config.TRUST_PROXY ? (isNaN(+config.TRUST_PROXY) ? config.TRUST_PROXY : +config.TRUST_PROXY) : false);
 app.use(S.securityHeaders);
 
+// Health check for the hosting platform (no data, no auth).
+app.get('/healthz', (req, res) => res.type('text').send('ok'));
+
+// Production: one canonical address. www.ineedhq.com (or any other host name) → APP_URL, permanently.
+const CANONICAL = new URL(config.APP_URL);
+app.use((req, res, next) => {
+  if (!config.PROD || req.hostname === CANONICAL.hostname) return next();
+  res.redirect(301, CANONICAL.origin + req.originalUrl);
+});
+
 // ---------------- helpers ----------------
 const now = () => new Date().toISOString();
 const clean = (v, max = 200) => String(v ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, max);
@@ -515,6 +525,9 @@ app.post('/api/billing/portal', auth, role('owner'), ah(async (req, res) => res.
 
 // ======================= PAGES & STATIC =======================
 const pub = path.join(__dirname, '..', 'public');
+// Responsible-disclosure contact (RFC 9116). Served explicitly because dot-folders are blocked below.
+app.get('/.well-known/security.txt', (req, res) => res.type('text').send(
+  `Contact: mailto:security@${CANONICAL.hostname}\nExpires: ${new Date(Date.now() + 365 * 864e5).toISOString()}\nPreferred-Languages: en\nCanonical: ${config.APP_URL}/.well-known/security.txt\n`));
 const page = f => (req, res) => res.sendFile(path.join(pub, f));
 app.get('/', page('index.html'));
 app.get('/app', page('app.html'));
