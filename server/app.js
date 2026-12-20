@@ -591,12 +591,15 @@ const pub = path.join(__dirname, '..', 'public');
 // Responsible-disclosure contact (RFC 9116). Served explicitly because dot-folders are blocked below.
 app.get('/.well-known/security.txt', (req, res) => res.type('text').send(
   `Contact: mailto:security@${CANONICAL.hostname}\nExpires: ${new Date(Date.now() + 365 * 864e5).toISOString()}\nPreferred-Languages: en\nCanonical: ${config.APP_URL}/.well-known/security.txt\n`));
-const page = f => (req, res) => res.sendFile(path.join(pub, f));
+const page = f => (req, res) => res.set('Cache-Control', 'no-cache').sendFile(path.join(pub, f));
 app.get('/', page('request.html'));
 app.get('/app', page('app.html'));
 app.get('/track', page('request.html'));
 app.get('/r/:slug', page('request.html'));
-app.use(express.static(pub, { index: false, dotfiles: 'deny', maxAge: config.PROD ? '1h' : 0 }));
+// Pages, scripts and styles are always revalidated (ETag → fast 304), so an update can never pair a new page
+// with an old cached script. Images can be cached for a day.
+app.use(express.static(pub, { index: false, dotfiles: 'deny', etag: true, lastModified: true,
+  setHeaders: (res, file) => res.set('Cache-Control', /\.(png|jpe?g|webp|svg|ico)$/i.test(file) ? 'public, max-age=86400' : 'no-cache') }));
 app.use('/api', (req, res) => fail(res, 404, 'Not found'));
 app.use((req, res) => res.status(404).sendFile(path.join(pub, 'request.html')));
 
