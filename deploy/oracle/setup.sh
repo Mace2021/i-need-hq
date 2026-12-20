@@ -17,6 +17,8 @@ say "System updates, firewall and security tools"
 export DEBIAN_FRONTEND=noninteractive
 # Oracle VCNs created here are IPv4-only: make apt (and curl) never try IPv6 mirrors.
 echo 'Acquire::ForceIPv4 "true";' > /etc/apt/apt.conf.d/99force-ipv4
+printf 'net.ipv6.conf.all.disable_ipv6=1\nnet.ipv6.conf.default.disable_ipv6=1\n' > /etc/sysctl.d/99-ipv4-only.conf && sysctl -q -p /etc/sysctl.d/99-ipv4-only.conf
+export NODE_OPTIONS=--dns-result-order=ipv4first
 grep -q "^precedence ::ffff:0:0/96" /etc/gai.conf 2>/dev/null || echo "precedence ::ffff:0:0/96  100" >> /etc/gai.conf
 apt-get update -qq
 apt-get -y -qq upgrade
@@ -56,7 +58,7 @@ else
   say "Download the app"
   if [ -d "$APP/.git" ]; then git -C "$APP" pull -q --ff-only; else rm -rf "$APP"; git clone -q --depth 1 "$REPO" "$APP"; fi
 fi
-cd "$APP" && npm ci --omit=dev --ignore-scripts --silent
+cd "$APP" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error
 chown -R root:root "$APP"; chmod -R go-w "$APP"
 
 say "Secrets (generated here, only once)"
