@@ -16,9 +16,13 @@ function safeEqual(a, b) {
 // ---------- keys ----------
 function loadKey() {
   if (config.DATA_KEY) {
-    const k = /^[0-9a-f]{64}$/i.test(config.DATA_KEY) ? Buffer.from(config.DATA_KEY, 'hex') : Buffer.from(config.DATA_KEY, 'base64');
-    if (k.length !== 32) throw new Error('DATA_KEY must be 32 bytes');
-    return k;
+    // Accept 64 hex chars or base64 of 32 bytes directly; any other random secret of 32+ characters
+    // (e.g. a hosting dashboard's "Generate" value) is stretched to a 256-bit key with HKDF-SHA256.
+    if (/^[0-9a-f]{64}$/i.test(config.DATA_KEY)) return Buffer.from(config.DATA_KEY, 'hex');
+    const b = Buffer.from(config.DATA_KEY, 'base64');
+    if (b.length === 32 && /^[A-Za-z0-9+/_-]{43}=?$/.test(config.DATA_KEY)) return b;
+    if (config.DATA_KEY.length < 32) throw new Error('DATA_KEY must be at least 32 random characters');
+    return Buffer.from(crypto.hkdfSync('sha256', config.DATA_KEY, 'i-need-hq', 'data-key-v1', 32));
   }
   // development: generate once, store with owner-only permissions
   const f = path.join(config.DATA_DIR, '.dev-key');

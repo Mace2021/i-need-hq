@@ -45,7 +45,7 @@ const ROLES = ['owner', 'admin', 'responder'];
 function assertProductionConfig() {
   if (!PROD) return;
   const missing = [];
-  if (!/^[0-9a-f]{64}$/i.test(config.DATA_KEY) && Buffer.from(config.DATA_KEY, 'base64').length !== 32) missing.push('DATA_KEY (32 bytes, hex or base64)');
+  if (config.DATA_KEY.length < 32 || new Set(config.DATA_KEY).size < 16) missing.push('DATA_KEY (a random secret of 32+ characters)');
   if (config.SECRET.length < 32) missing.push('APP_SECRET (32+ random chars)');
   if (!config.APP_URL.startsWith('https://')) missing.push('APP_URL must be https://');
   if (config.BILLING_MODE !== 'stripe') missing.push('BILLING_MODE=stripe with STRIPE_* keys');
