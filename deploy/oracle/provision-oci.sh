@@ -5,7 +5,7 @@
 set -uo pipefail
 C="${OCI_TENANCY:?}"; R="${OCI_REGION:-us-phoenix-1}"
 say(){ printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
-[ -f ~/.ssh/ihq ] || ssh-keygen -q -t ed25519 -N '' -C ihq-cloudshell -f ~/.ssh/ihq
+mkdir -p ~/.ssh && chmod 700 ~/.ssh; [ -f ~/.ssh/ihq ] || ssh-keygen -q -t rsa -b 4096 -N '' -C ihq-cloudshell -f ~/.ssh/ihq
 IID=$(oci compute instance list -c "$C" --display-name i-need-hq --lifecycle-state RUNNING --query 'data[0].id' --raw-output 2>/dev/null)
 if [ -z "$IID" ] || [ "$IID" = "null" ]; then
   say "Network"
