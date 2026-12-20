@@ -15,9 +15,12 @@ say() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 
 say "System updates, firewall and security tools"
 export DEBIAN_FRONTEND=noninteractive
+# Oracle VCNs created here are IPv4-only: make apt (and curl) never try IPv6 mirrors.
+echo 'Acquire::ForceIPv4 "true";' > /etc/apt/apt.conf.d/99force-ipv4
+grep -q "^precedence ::ffff:0:0/96" /etc/gai.conf 2>/dev/null || echo "precedence ::ffff:0:0/96  100" >> /etc/gai.conf
 apt-get update -qq
 apt-get -y -qq upgrade
-apt-get -y -qq install curl git ca-certificates gnupg openssl fail2ban unattended-upgrades iptables-persistent debian-keyring debian-archive-keyring apt-transport-https >/dev/null
+apt-get -y -qq --no-install-recommends install curl git ca-certificates gnupg openssl fail2ban unattended-upgrades iptables-persistent debian-keyring debian-archive-keyring apt-transport-https >/dev/null
 dpkg-reconfigure -f noninteractive unattended-upgrades
 systemctl enable --now fail2ban >/dev/null
 # Oracle's Ubuntu images block everything except SSH in iptables; open only web ports 80/443.
