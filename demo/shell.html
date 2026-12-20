@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>I Need HQ — live demo</title>
+<meta name="claude:search" content="Interactive demo of I Need HQ, a one-button help-request and ticketing app. A phone-sized requester view sits beside the team's response portal: report an issue by category, then start and finish it in the portal with New, In progress and Complete tabs, QR codes, team seats and billing.">
+<link rel="icon" href="assets/favicon.png">
+<link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/shell.css">
+</head>
+<body>
+<header class="shell-top">
+  <img src="assets/logo.png" alt="I Need HQ">
+  <div class="creds">
+    <span class="tag">Live demo</span>
+    <span>Team sign-in: <b>owner@demo.ineedhq</b> or <b>tess@demo.ineedhq</b> (Tech only) · password <b>Demo-Password-2026</b></span>
+    <button class="btn sm" id="fill">Copy password</button>
+    <button class="btn sm ghost" id="reset">Reset demo data</button>
+  </div>
+</header>
+<div class="stage">
+  <section class="side phone-side">
+    <div class="pane-head"><b>📱 Requester</b><span class="muted small">what someone sees after scanning the QR in Office #22</span>
+      <div class="seg2"><button class="on" data-l="request.html?loc=Office%20%2322">Report</button><button data-l="request.html?view=track">Track</button></div></div>
+    <div class="phone"><iframe id="left" src="request.html?loc=Office%20%2322" title="Requester view"></iframe></div>
+  </section>
+  <section class="side team-side">
+    <div class="pane-head"><b>🛠 Response team</b><span class="muted small">signed-in hosts and team members only</span>
+      <div class="seg2"><button class="on" data-r="app.html">Team app</button><button data-r="landing.html">Host sign-up page</button></div></div>
+    <div class="browser"><iframe id="right" src="app.html" title="Team app"></iframe></div>
+  </section>
+</div>
+<p class="foot-note">Sample data · runs entirely in your browser (no real emails are sent). The real product runs on the secure server in the GitHub repo.</p>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="js/shell.js"></script>
+</body>
+</html>
