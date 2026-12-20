@@ -56,7 +56,8 @@ app.set('trust proxy', config.TRUST_PROXY ? (isNaN(+config.TRUST_PROXY) ? config
 app.use(S.securityHeaders);
 
 // Health check for the hosting platform (no data, no auth).
-app.get('/healthz', (req, res) => res.type('text').send('ok'));
+const VERSION = (() => { try { return require('fs').readFileSync(path.join(__dirname, '..', 'VERSION'), 'utf8').trim(); } catch { return 'dev'; } })();
+app.get('/healthz', (req, res) => res.type('text').send('ok ' + VERSION));
 
 // Production: one canonical address. www.ineedhq.com (or any other host name) → APP_URL, permanently.
 const CANONICAL = new URL(config.APP_URL);

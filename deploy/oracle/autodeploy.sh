@@ -31,7 +31,7 @@ if ! timeout 300 runuser -u ihq -- env HOME=/tmp npm test >/tmp/ihq-test.log 2>&
   log "Version ${NEW:0:7} FAILED its tests — not deployed. Site keeps running the current version. Details: /tmp/ihq-test.log"
   exit 1
 fi
-rm -rf "$BUILD/.git"; chown -R root:root "$BUILD"; chmod -R go-w "$BUILD"
+git -C "$BUILD" rev-parse --short HEAD > "$BUILD/VERSION"; rm -rf "$BUILD/.git"; chown -R root:root "$BUILD"; chmod -R go-w "$BUILD"
 
 /usr/local/bin/ihq-backup
 rm -rf "$PREV"; [ -d "$APP" ] && mv "$APP" "$PREV"
