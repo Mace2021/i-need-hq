@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# I Need HQ — one-command server setup for an Oracle Cloud (or any Ubuntu 22.04/24.04) VM.
+#   curl -fsSL <raw url>/deploy/oracle/setup.sh | sudo bash -s -- ineedhq.com
+# Safe to re-run: it never regenerates existing secrets (that would make the data unreadable).
+set -euo pipefail
+
+DOMAIN="${1:-ineedhq.com}"
+REPO="git@github.com:Mace2021/i-need-hq.git"
+APP=/opt/i-need-hq
+DATA=/var/lib/i-need-hq
+ENVF=/etc/i-need-hq.env
+KEYF=/etc/i-need-hq/deploy_key
+say() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
+[ "$(id -u)" = 0 ] || { echo "Run with sudo."; exit 1; }
+
+say "System updates, firewall and security tools"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get -y -qq upgrade
+apt-get -y -qq install curl git ca-certificates gnupg openssl fail2ban unattended-upgrades iptables-persistent debian-keyring debian-archive-keyring apt-transport-https >/dev/null
+dpkg-reconfigure -f noninteractive unattended-upgrades
+systemctl enable --now fail2ban >/dev/null
+# Oracle's Ubuntu images block everything except SSH in iptables; open only web ports 80/443.
+for p in 80 443; do
+  iptables -C INPUT -p tcp --dport $p -m state --state NEW -j ACCEPT 2>/dev/null || iptables -I INPUT 5 -p tcp --dport $p -m state --state NEW -j ACCEPT
+done
+netfilter-persistent save >/dev/null
+
+say "Node.js 22 and Caddy (automatic HTTPS)"
+if ! node -v 2>/dev/null | grep -q '^v22'; then curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null; apt-get -y -qq install nodejs >/dev/null; fi
+if ! command -v caddy >/dev/null; then
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
+  apt-get update -qq && apt-get -y -qq install caddy >/dev/null
+fi
+
+say "App user and folders"
+id ihq >/dev/null 2>&1 || useradd --system --home "$APP" --shell /usr/sbin/nologin ihq
+install -d -m 700 -o ihq -g ihq "$DATA"
+install -d -m 700 /etc/i-need-hq
+
+say "Read-only GitHub deploy key"
+if [ ! -f "$KEYF" ]; then ssh-keygen -q -t ed25519 -N '' -C "ihq-server-readonly" -f "$KEYF"; fi
+export GIT_SSH_COMMAND="ssh -i $KEYF -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+if ! git ls-remote "$REPO" >/dev/null 2>&1; then
+  echo
+  echo "Add this key to GitHub → Mace2021/i-need-hq → Settings → Deploy keys (read-only, leave 'Allow write' OFF):"
+  echo
+  cat "$KEYF.pub"
+  echo
+  echo "Then run this same command again."
+  exit 2
+fi
+
+say "Download the app"
+if [ -d "$APP/.git" ]; then git -C "$APP" pull -q --ff-only; else rm -rf "$APP"; git clone -q --depth 1 "$REPO" "$APP"; fi
+cd "$APP" && npm ci --omit=dev --ignore-scripts --silent
+chown -R root:root "$APP"; chmod -R go-w "$APP"
+
+say "Secrets (generated here, only once)"
+if [ ! -f "$ENVF" ]; then
+  umask 077
+  cat > "$ENVF" <<EOF
+NODE_ENV=production
+HOST=127.0.0.1
+PORT=3000
+APP_URL=https://$DOMAIN
+DATA_DIR=$DATA
+TRUST_PROXY=1
+DATA_KEY=$(openssl rand -hex 32)
+APP_SECRET=$(openssl rand -hex 32)
+BILLING_MODE=stripe
+TRIAL_SEATS=5
+REQUIRE_MFA_FOR_ADMINS=0
+# Email (fill in, then: sudo systemctl restart i-need-hq)
+SMTP_HOST=
+SMTP_PORT=587
+SMTP_USER=
+SMTP_PASS=
+MAIL_FROM="I Need HQ <help@$DOMAIN>"
+STRIPE_SECRET_KEY=
+STRIPE_PRICE_ID=
+STRIPE_WEBHOOK_SECRET=
+EOF
+  chown root:ihq "$ENVF"; chmod 640 "$ENVF"
+  FIRST_RUN=1
+fi
+
+say "Service (auto-start, auto-restart, locked down)"
+cat > /etc/systemd/system/i-need-hq.service <<EOF
+[Unit]
+Description=I Need HQ
+After=network-online.target
+Wants=network-online.target
+[Service]
+User=ihq
+Group=ihq
+WorkingDirectory=$APP
+EnvironmentFile=$ENVF
+ExecStart=/usr/bin/node server/server.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=$DATA
+CapabilityBoundingSet=
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable i-need-hq >/dev/null
+systemctl restart i-need-hq
+
+say "HTTPS proxy for $DOMAIN"
+cat > /etc/caddy/Caddyfile <<EOF
+$DOMAIN, www.$DOMAIN {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:3000
+	log {
+		output file /var/log/caddy/access.log {
+			roll_size 10MiB
+			roll_keep 5
+		}
+	}
+}
+EOF
+install -d -o caddy -g caddy /var/log/caddy
+systemctl reload caddy || systemctl restart caddy
+
+say "Nightly backups (data is already encrypted)"
+cat > /usr/local/bin/ihq-backup <<'EOF'
+#!/usr/bin/env bash
+set -e
+d=/var/backups/i-need-hq; install -d -m 700 "$d"
+tar -C /var/lib -czf "$d/ihq-$(date +%F).tgz" i-need-hq
+find "$d" -name 'ihq-*.tgz' -mtime +14 -delete
+EOF
+chmod 755 /usr/local/bin/ihq-backup
+cat > /etc/systemd/system/ihq-backup.service <<'EOF'
+[Unit]
+Description=I Need HQ backup
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ihq-backup
+EOF
+cat > /etc/systemd/system/ihq-backup.timer <<'EOF'
+[Unit]
+Description=Nightly I Need HQ backup
+[Timer]
+OnCalendar=*-*-* 03:17:00
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload && systemctl enable --now ihq-backup.timer >/dev/null
+
+sleep 2
+say "Done"
+curl -fsS http://127.0.0.1:3000/healthz >/dev/null && echo "App: running ✅" || { echo "App: NOT running — see: sudo journalctl -u i-need-hq -n 50"; exit 1; }
+IP=$(curl -fsS -4 https://ifconfig.me 2>/dev/null || echo "<this server's public IP>")
+echo "Point GoDaddy DNS:  A  @  →  $IP     and   A  www  →  $IP"
+echo "HTTPS turns on automatically a few minutes after DNS points here."
+[ "${FIRST_RUN:-0}" = 1 ] && echo "IMPORTANT: back up your encryption key now:  sudo grep DATA_KEY $ENVF   (store it in a password manager)"
+echo "Update later with:  sudo bash $APP/deploy/oracle/update.sh"

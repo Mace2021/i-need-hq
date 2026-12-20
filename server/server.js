@@ -4,7 +4,7 @@ const { config, assertProductionConfig } = require('./config');
 assertProductionConfig();
 const { app } = require('./app');
 
-const server = app.listen(config.PORT, () => {
+const server = app.listen(config.PORT, process.env.HOST || '0.0.0.0', () => {
   console.log(`\n  I Need HQ → ${config.APP_URL}`);
   console.log(`  Create a host account at ${config.APP_URL}/  ·  Team app at ${config.APP_URL}/app`);
   console.log(`  Email: ${process.env.SMTP_HOST ? 'SMTP ' + process.env.SMTP_HOST : 'not configured — emails (and invite/reset links) print here'}`);
