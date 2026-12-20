@@ -75,5 +75,11 @@ Copy `.env.example` to `.env`, then run `node --env-file=.env server/server.js`.
 
 See **docs/SECURITY.md** for the full launch checklist.
 
+## Production: Oracle Cloud (Always Free) — live at https://ineedhq.com
+- **Deploy / update:** in OCI Cloud Shell → `cd ~/i-need-hq && git pull && bash deploy/oracle/provision-oci.sh` (reuses the server, keeps its secrets).
+- **Server:** Ubuntu 24.04, Caddy (automatic HTTPS) → Node on 127.0.0.1:3000, systemd-hardened service, iptables + fail2ban, unattended security updates, nightly backups in `/var/backups/i-need-hq` (14 days).
+- **Secrets** live only on the server in `/etc/i-need-hq.env` (generated there). Back up `DATA_KEY` in a password manager: without it the data can't be decrypted.
+- **Logs:** `ssh -i ~/.ssh/ihq ubuntu@<server-ip> sudo journalctl -u i-need-hq -n 100`
+
 ## Microphone & camera
 Recording asks first: I Need HQ explains why it needs the mic, then the browser asks for permission. If permission is blocked, the page shows how to re-enable it, and typing always works. The mic turns off as soon as recording stops. Recording requires HTTPS (or localhost).
