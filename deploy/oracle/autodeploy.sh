@@ -12,7 +12,7 @@ APP=/opt/i-need-hq; BUILD=/opt/i-need-hq.build; PREV=/opt/i-need-hq.prev
 ETC=/etc/i-need-hq; DONE=$ETC/deployed; BAD=$ETC/failed
 export GIT_SSH_COMMAND="ssh -i $ETC/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
 export NODE_OPTIONS=--dns-result-order=ipv4first
-log() { echo "$*"; logger -t ihq-autodeploy "$*"; }
+log() { echo "$*"; [ -t 1 ] && logger -t ihq-autodeploy "$*" || true; }   # under systemd, stdout already goes to the journal
 
 NEW=$(git ls-remote "$REPO" refs/heads/main 2>/dev/null | cut -f1) || true
 [ -n "$NEW" ] || { [ "${1:-}" = "-v" ] && echo "Can't reach GitHub with the deploy key (is it added?)"; exit 0; }
@@ -31,7 +31,7 @@ if ! timeout 300 runuser -u ihq -- env HOME=/tmp npm test >/tmp/ihq-test.log 2>&
   log "Version ${NEW:0:7} FAILED its tests — not deployed. Site keeps running the current version. Details: /tmp/ihq-test.log"
   exit 1
 fi
-git -C "$BUILD" rev-parse --short HEAD > "$BUILD/VERSION"; rm -rf "$BUILD/.git"; chown -R root:root "$BUILD"; chmod -R go-w "$BUILD"
+echo "${NEW:0:7}" > "$BUILD/VERSION"; rm -rf "$BUILD/.git"; chown -R root:root "$BUILD"; chmod -R go-w "$BUILD"
 
 /usr/local/bin/ihq-backup
 rm -rf "$PREV"; [ -d "$APP" ] && mv "$APP" "$PREV"

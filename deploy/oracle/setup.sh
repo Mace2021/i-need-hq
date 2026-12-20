@@ -176,6 +176,7 @@ Description=I Need HQ automatic update
 After=network-online.target
 [Service]
 Type=oneshot
+SyslogIdentifier=ihq-autodeploy
 ExecStart=/usr/local/bin/ihq-autodeploy
 TimeoutStartSec=900
 EOF
