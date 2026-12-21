@@ -1,0 +1,14 @@
+'use strict';
+// Tabs for the guide: #user / #host (and any #u-… / #h-… anchor) pick the right section.
+(() => {
+  const tabs = { user: document.getElementById('tab-user'), host: document.getElementById('tab-host') };
+  const show = (k, push) => {
+    for (const [name, b] of Object.entries(tabs)) { const on = name === k; b.setAttribute('aria-selected', on); b.tabIndex = on ? 0 : -1; document.getElementById(name).hidden = !on; }
+    if (push) history.replaceState(null, '', '#' + k);
+  };
+  const fromHash = () => { const h = location.hash.slice(1); const k = h === 'host' || h.startsWith('h-') ? 'host' : 'user'; show(k); if (h && h !== k) document.getElementById(h)?.scrollIntoView(); };
+  tabs.user.addEventListener('click', () => show('user', true));
+  tabs.host.addEventListener('click', () => show('host', true));
+  document.querySelector('.gtabs').addEventListener('keydown', e => { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { const k = tabs.user.getAttribute('aria-selected') === 'true' ? 'host' : 'user'; show(k, true); tabs[k].focus(); } });
+  addEventListener('hashchange', fromHash); fromHash();
+})();

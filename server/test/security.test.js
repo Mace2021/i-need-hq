@@ -380,3 +380,53 @@ test('close account: owner only, needs exact name + password, deletes everything
   assert.ok(!(await c('GET', '/api/auth/me')).b.user, 'signed out');
   assert.equal((await A.c('GET', '/api/audit')).b.intact, true, 'other hosts unaffected');
 });
+
+test('new ticket emails the host: owner and every admin (any categories) get full details, reply goes to the reporter', async () => {
+  const team = (await A.c('GET', '/api/team')).b.members || (await A.c('GET', '/api/team')).b.users;
+  const tess = team.find(m => m.email === 'tess@example.com');
+  assert.equal((await A.c('PATCH', `/api/team/${tess.id}`, { role: 'admin', categories: ['building'] })).s, 200);
+  await drainMail(); const before = mailer.sent.length;
+  const r = await ticket(A.org.slug, A.org.id, { name: 'Rita Reporter', email: 'rita@example.com', phone: '555-0101', category: 'tech', sub: 'Printer', location: 'Room 9', description: 'Paper jam in tray 2' });
+  assert.equal(r.s, 201);
+  await drainMail();
+  const alerts = mailer.sent.slice(before).filter(m => m.subject.includes(r.b.id) && /New high ticket/.test(m.subject));
+  const to = alerts.flatMap(m => m.to);
+  assert.ok(to.includes(A.email), 'owner alerted'); assert.ok(to.includes('tess@example.com'), 'admin alerted even outside her categories');
+  assert.ok(!to.includes('bo@example.com'), 'unaccepted invitee not alerted');
+  assert.ok(alerts.every(m => m.to.length === 1), 'one email per person');
+  const own = alerts.find(m => m.to[0] === A.email);
+  for (const s of ['Room 9', 'Paper jam in tray 2', 'Rita Reporter', 'rita@example.com', '555-0101', 'Printer']) assert.ok(own.text.includes(s), s);
+  assert.equal(own.replyTo, 'rita@example.com');
+  await A.c('PATCH', `/api/team/${tess.id}`, { role: 'responder', categories: ['tech'] });
+});
+
+test('host emails users the help link: owner/admin only, preview first, deduped, one email each, daily limit, logged', async () => {
+  const t = client();
+  await t('POST', '/api/auth/login', { email: 'tess@example.com', password: 'Blue-Kettle-Orbit-4491' });
+  assert.equal((await t('POST', '/api/org/share-link', { emails: 'x@example.com' })).s, 403, 'responder refused');
+  assert.equal((await A.c('POST', '/api/org/share-link', { emails: 'ok@example.com, not-an-email' })).s, 400, 'bad address rejected');
+  const prev = await A.c('POST', '/api/org/share-link', { emails: 'Pat@Example.com\npat@example.com; lee@example.com', includePast: true });
+  assert.equal(prev.s, 200); assert.ok(prev.b.preview.recipients >= 3, 'typed (deduped) + past reporters'); assert.ok(prev.b.preview.past >= 1);
+  await drainMail(); const before = mailer.sent.length;
+  assert.ok(!store.d.outbox.some(m => m.event === 'share-link'), 'preview sends nothing');
+  const go = await A.c('POST', '/api/org/share-link', { emails: 'Pat@Example.com\npat@example.com; lee@example.com', note: 'Use this for anything broken.', confirm: true });
+  assert.equal(go.s, 200); assert.equal(go.b.sent, 2);
+  await drainMail();
+  const sent = mailer.sent.slice(before).filter(m => /How to report a problem/.test(m.subject));
+  assert.deepEqual(sent.map(m => m.to).sort(), [['lee@example.com'], ['pat@example.com']]);
+  assert.ok(sent.every(m => m.text.includes(`/r/${A.org.slug}`) && m.text.includes(A.org.code) && m.text.includes('/help') && m.text.includes('Use this for anything broken.')));
+  assert.ok(sent.every(m => m.replyTo === A.email));
+  const log = await A.c('GET', '/api/audit?all=1');
+  assert.ok(log.b.entries.some(e => e.action === 'org.link_shared' && /2 people/.test(e.detail)));
+  const many = Array.from({ length: 101 }, (_, i) => `p${i}@example.com`).join('\n');
+  const over = await A.c('POST', '/api/org/share-link', { emails: many, confirm: true });
+  assert.equal(over.s, 400); assert.match(over.b.error, /more .*today|limit/);
+});
+
+test('"How to use I Need HQ" page: user and host sections, linked from every page', async () => {
+  const r = await fetch(base + '/help'); assert.equal(r.status, 200); const h = await r.text();
+  assert.match(h, /How to use I Need HQ/); assert.match(h, /id="user"/); assert.match(h, /id="host"/);
+  for (const s of ['Submit ticket', 'Start solving', 'Mark as done', 'Email the link to your users', 'Remove a person’s details', 'Export CSV']) assert.ok(h.includes(s), s);
+  assert.equal((await fetch(base + '/js/help.js')).status, 200);
+  for (const p of ['/', '/app', '/track', '/privacy']) assert.match(await (await fetch(base + p)).text(), /href="\/help"/, p);
+});

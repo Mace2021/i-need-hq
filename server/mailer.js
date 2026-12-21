@@ -35,6 +35,32 @@ function ticketEmail(t, org, ev, { trackUrl, watcher } = {}) {
   return { subject: oneLine(map.subject), text, html: layout({ ...map, ticket: t.id, button: trackUrl && { href: trackUrl, label: 'Track this ticket' } }) };
 }
 
+/** New-ticket alert for the host and the assigned team: every detail, and Reply goes to the reporter. */
+function hostAlertEmail(t, org, { portalUrl }) {
+  const cat = t.categoryLabel || CATEGORIES[t.category]?.label || 'Request';
+  const rows = [['Ticket', t.id], ['Issue', `${cat} › ${t.sub}`], ['Location', t.location], ['Started', t.started], ['Urgency', String(t.urgency).toUpperCase()],
+    ['Reported by', [t.name, t.email, t.phone].filter(Boolean).join(' · ')], ['Details', t.description || t.transcript || '(none)'], ...(t.attachments?.photo ? [['Photo', 'Attached: view it in the portal']] : [])];
+  const subject = oneLine(`[${t.id}] New ${t.urgency} ticket: ${cat} › ${t.sub} at ${t.location}`);
+  const urg = { high: '#dc2626', medium: '#d97706', low: '#16a34a' }[t.urgency] || '#055FFC';
+  const html = `<div style="background:#f3f6fc;padding:24px 12px"><div style="max-width:560px;margin:auto;background:#fff;border-radius:14px;padding:26px;font:15px/1.5 Arial,Helvetica,sans-serif;color:#011C55">
+<div style="font-weight:800;font-size:18px">I Need <span style="color:#055FFC">HQ</span> <span style="font-weight:400;color:#7b86a3;font-size:14px">· ${esc(org.name)}</span></div>
+<h2 style="margin:14px 0 2px;font-size:20px">New ticket <span style="display:inline-block;background:${urg};color:#fff;border-radius:99px;padding:2px 10px;font-size:12px;vertical-align:middle">${esc(String(t.urgency).toUpperCase())}</span></h2>
+<table role="presentation" style="width:100%;border-collapse:collapse;margin:12px 0">${rows.map(([k, v]) => `<tr><td style="padding:7px 10px 7px 0;color:#5b6787;font-size:13px;vertical-align:top;white-space:nowrap">${esc(k)}</td><td style="padding:7px 0;border-top:1px solid #eef2f9;white-space:pre-wrap">${esc(v)}</td></tr>`).join('')}</table>
+<p style="margin:22px 0 6px"><a href="${esc(portalUrl)}" style="background:#055FFC;color:#fff;text-decoration:none;padding:12px 18px;border-radius:10px;font-weight:700;display:inline-block">Open in the portal</a></p>
+<p style="color:#7b86a3;font-size:12px;margin-top:18px">Reply to this email to write to the person who reported it. To start work, open the portal and use Start solving with ${esc(t.id)}.</p></div></div>`;
+  const text = [`New ${t.urgency} ticket for ${org.name}`, ...rows.map(([k, v]) => `${k}: ${v}`), `Open in the portal: ${portalUrl}`, 'Reply to this email to write to the person who reported it.'].join('\n');
+  return { subject, text, html, ...(t.email && { replyTo: t.email }) };
+}
+/** Sent by a host to the people who use their building: the help link + help code. */
+function helpLinkEmail(org, { link, code, note, helpUrl, sender }) {
+  const lines = [`${org.name} uses I Need HQ for reporting problems: a broken printer, a leak, a light that’s out, anything that needs fixing.`,
+    ...(note ? [note] : []),
+    `Save this link (or add it to your phone’s home screen). Tap the I Need HQ button, say what’s wrong, and the right team gets it. You’ll get an email when it’s received, started and done.`,
+    `Help code: ${code}. You can also scan the QR signs around the building, or go to ${new URL(link).host} and enter this code.`,
+    `New to it? A 1-minute guide: ${helpUrl}`];
+  return { subject: oneLine(`How to report a problem at ${org.name}`), text: [...lines, `Your link: ${link}`, `— ${sender}, ${org.name}`].join('\n\n'),
+    html: layout({ title: `Report problems at ${org.name}`, lines: [...lines, `— ${sender}`], button: { href: link, label: `Open the ${org.name} help page` } }) };
+}
 function simpleEmail(subject, lines, button) {
   return { subject: oneLine(subject), text: [...lines, button ? `${button.label}: ${button.href}` : '', '— I Need HQ'].filter(Boolean).join('\n\n'), html: layout({ title: subject, lines, button }) };
 }
@@ -56,15 +82,15 @@ class Mailer {
     if (!this.configured) {
       // No SMTP yet: print to the server log so the operator can still click invite/verify/reset links.
       console.log(`[email] → ${to.join(', ')} | ${msg.subject}${devLink ? `\n         link: ${devLink}` : ''}`);
-      this.sent.push({ to, subject: msg.subject, text: msg.text, devLink, at: new Date().toISOString() });
+      this.sent.push({ to, subject: msg.subject, text: msg.text, replyTo: msg.replyTo, devLink, at: new Date().toISOString() });
       if (this.sent.length > 200) this.sent.shift();
       return true;
     }
     try {
       // One message per recipient: requesters never see each other's addresses.
-      for (const addr of to) await this.tx.sendMail({ from: this.from, to: addr, subject: msg.subject, text: msg.text, html: msg.html });
+      for (const addr of to) await this.tx.sendMail({ from: this.from, to: addr, subject: msg.subject, text: msg.text, html: msg.html, ...(msg.replyTo && { replyTo: msg.replyTo }) });
       return true;
     } catch (e) { console.error('[email] failed:', e.code || e.message); return false; }
   }
 }
-module.exports = { Mailer, ticketEmail, simpleEmail };
+module.exports = { hostAlertEmail, helpLinkEmail, Mailer, ticketEmail, simpleEmail };

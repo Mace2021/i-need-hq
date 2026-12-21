@@ -6,19 +6,21 @@ const QRCode = require('qrcode');
 const { config, CATEGORIES, WHEN, SLA_HOURS } = require('./config');
 const S = require('./security');
 const { Store } = require('./store');
-const { Mailer, ticketEmail, simpleEmail } = require('./mailer');
+const { Mailer, ticketEmail, simpleEmail, hostAlertEmail, helpLinkEmail } = require('./mailer');
 const billing = require('./billing');
 
 const store = new Store(config.DATA_DIR);
 const mailer = new Mailer();
 
 // ---------- outgoing email queue: persisted, non-blocking, retried with backoff ----------
+// One queued message per recipient: a bad address never makes the others resend, and nobody sees anyone else's address.
 function queueMail(to, msg, meta = {}) {
-  const rec = { id: crypto.randomUUID(), to: [].concat(to), subject: msg.subject, text: msg.text, html: msg.html, at: new Date().toISOString(),
-    status: 'queued', attempts: 0, nextAt: Date.now(), ...meta };
-  store.tx(d => { d.outbox.push(rec); if (d.outbox.length > 5000) d.outbox.splice(0, d.outbox.length - 5000); });
+  const recs = [...new Set([].concat(to).filter(Boolean))].map(addr => ({ id: crypto.randomUUID(), to: [addr], subject: msg.subject, text: msg.text, html: msg.html,
+    ...(msg.replyTo && { replyTo: msg.replyTo }), at: new Date().toISOString(), status: 'queued', attempts: 0, nextAt: Date.now(), ...meta }));
+  if (!recs.length) return null;
+  store.tx(d => { d.outbox.push(...recs); if (d.outbox.length > 5000) d.outbox.splice(0, d.outbox.length - 5000); });
   setImmediate(pumpMail);
-  return rec;
+  return recs[0];
 }
 let pumping = false;
 async function pumpMail() {
@@ -34,7 +36,7 @@ async function pumpMail() {
           if (ok) { m.status = mailer.configured ? 'sent' : 'logged'; m.sentAt = new Date().toISOString(); }
           else if (m.attempts >= 6) m.status = 'failed';
           else m.nextAt = Date.now() + 2 ** m.attempts * 30e3; // 1m, 2m, 4m, 8m, 16m
-          if (m.status !== 'queued') { delete m.text; delete m.html; delete m.devLink; }
+          if (m.status !== 'queued') { delete m.text; delete m.html; delete m.devLink; delete m.replyTo; }
         });
       }
     }
@@ -416,9 +418,9 @@ app.post('/api/public/org/:slug/tickets', S.limit('ticket-ip', 30, 10 * 60e3), S
   });
   const trackUrl = `${config.APP_URL}/track#${code}`;
   queueMail(t.email, ticketEmail(ticket, org, 'created', { trackUrl }), { orgId: org.id, ticket: ticket.id, event: 'created' });
-  // alert only the team members assigned to this category
-  const team = db().users.filter(u => u.orgId === org.id && u.status === 'active' && (isStaff(u) && u.role === 'owner' ? true : u.categories.includes('*') || u.categories.includes(category)));
-  if (team.length) queueMail(team.map(u => u.email), simpleEmail(`[${ticket.id}] New ${t.urgency} ticket: ${sub}`, [`${CAT[category].label} › ${sub} at ${t.location}. Urgency: ${t.urgency}.`], { href: `${config.APP_URL}/app#portal`, label: 'Open the portal' }), { orgId: org.id, ticket: ticket.id, event: 'team-alert' });
+  // Alert the host (owner and admins, always) and the team members assigned to this category, with every detail.
+  const team = db().users.filter(u => u.orgId === org.id && u.status === 'active' && (isStaff(u) || u.categories.includes('*') || u.categories.includes(category)));
+  queueMail(team.map(u => u.email), hostAlertEmail(ticket, org, { portalUrl: `${config.APP_URL}/app#portal` }), { orgId: org.id, ticket: ticket.id, event: 'team-alert' });
   notifyWebhook(org, `🆕 ${ticket.id} ${sub} @ ${t.location} [${t.urgency}]`);
   res.status(201).json({ id: ticket.id, trackCode: code });
 }));
@@ -592,6 +594,24 @@ app.delete('/api/org/categories/:key', auth, role('owner', 'admin'), (req, res) 
   });
   res.json({ org: orgSummary(req.org), catalog: catalog(req.org) });
 });
+// Email the people who use the building their help link + help code (owner/admin). One message each, capped per day.
+app.post('/api/org/share-link', auth, role('owner', 'admin'), S.limit('share', 20, 3600e3), (req, res) => {
+  const org = req.org, b = req.body || {};
+  const typed = String(b.emails || '').split(/[\s,;]+/).map(normEmail).filter(Boolean);
+  const bad = typed.filter(e => !emailOk(e));
+  if (bad.length) return fail(res, 400, `These don’t look like email addresses: ${bad.slice(0, 5).join(', ')}${bad.length > 5 ? '…' : ''}`);
+  const past = b.includePast ? db().tickets.filter(t => t.orgId === org.id).flatMap(t => [t.email, ...(t.watchers || []).map(w => w.email)]).map(normEmail).filter(emailOk) : [];
+  const list = [...new Set([...typed, ...past])];
+  if (!list.length) return fail(res, 400, 'Add at least one email address.');
+  const today = new Date().toISOString().slice(0, 10), sent = (org.shareLog?.day === today ? org.shareLog.count : 0), left = Math.max(0, config.SHARE_LINK_DAILY_MAX - sent);
+  const note = clean(b.note, 500);
+  if (!b.confirm) return res.json({ preview: { recipients: list.length, typed: typed.length, past: past.length ? new Set(past).size : 0, leftToday: left } });
+  if (list.length > left) return fail(res, 400, left ? `You can email ${left} more ${left === 1 ? 'person' : 'people'} today (limit ${config.SHARE_LINK_DAILY_MAX} a day). Remove some addresses or send the rest tomorrow.` : `You’ve reached today’s limit of ${config.SHARE_LINK_DAILY_MAX} emails. Try again tomorrow.`);
+  const msg = helpLinkEmail(org, { link: `${config.APP_URL}/r/${org.slug}`, code: org.code, note, helpUrl: `${config.APP_URL}/help`, sender: req.user.name });
+  store.tx(() => { org.shareLog = { day: today, count: sent + list.length }; audit(req, 'org.link_shared', '', `Help link emailed to ${list.length} ${list.length === 1 ? 'person' : 'people'}`); });
+  queueMail(list, { ...msg, replyTo: req.user.email }, { orgId: org.id, event: 'share-link' });
+  res.json({ ok: true, sent: list.length, leftToday: left - list.length });
+});
 app.get('/api/audit', auth, role('owner', 'admin'), (req, res) => {
   const mine = db().audit.filter(a => a.orgId === req.org.id);
   if (req.query.all === '1') audit(req, 'audit.exported', '', `${mine.length} entries`);
@@ -742,6 +762,7 @@ app.get('/', page('request.html'));
 app.get('/app', page('app.html'));
 app.get('/track', page('request.html'));
 app.get('/privacy', page('privacy.html'));
+app.get('/help', page('help.html'));
 app.get('/r/:slug', page('request.html'));
 // Pages, scripts and styles are always revalidated (ETag → fast 304), so an update can never pair a new page
 // with an old cached script. Images can be cached for a day.

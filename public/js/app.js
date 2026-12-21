@@ -118,7 +118,7 @@ async function start() {
   setCatalog(ME.catalog);
   $('#orgName').textContent = ME.org.name;
   const items = [['portal', 'Response portal'], ['qr', 'QR codes'], ...(isStaff() ? [['team', 'Team']] : []), ...(isOwner() ? [['billing', 'Billing']] : []), ['security', 'Security'], ...(isStaff() ? [['activity', 'Activity']] : [])];
-  $('#nav').innerHTML = items.map(([k, l]) => `<a href="#${k}" data-r="${k}">${l}</a>`).join('') + `<button id="signout">Sign out</button>`;
+  $('#nav').innerHTML = items.map(([k, l]) => `<a href="#${k}" data-r="${k}">${l}</a>`).join('') + `<a href="/help#host" target="_blank" rel="noopener">How to use</a><button id="signout">Sign out</button>`;
   $('#signout').addEventListener('click', async () => { try { await api('auth/logout', { method: 'POST', body: {} }); } catch {} ME = null; authView('login', 'You’re signed out.'); });
   banner();
   route();
@@ -272,11 +272,35 @@ const Portal = {
 /* ============================ QR CODES ============================ */
 const TOPIC_OK = /^[\p{L}\p{N}][\p{L}\p{N} .,'&()\/-]{1,39}$/u;   // same rule as the server
 const QR = {
+  share() {
+    const pub = `${location.origin}/r/${ME.org.slug}`;
+    modal(`<div class="mh"><div><h2>Email your users the link</h2><div class="muted small">Everyone you add gets one email with your help page link, your help code (${esc(ME.org.code)}) and a short guide, so they can report problems from their phone.</div></div><button class="x" data-close aria-label="Close">×</button></div>
+      <form class="mb" id="shF">
+        <label class="f" for="shE">Email addresses <span class="muted">(paste a list: one per line, or separated by commas)</span></label>
+        <textarea class="in" id="shE" rows="6" placeholder="alex@school.org&#10;sam@school.org" spellcheck="false"></textarea>
+        <label class="row" style="gap:8px;margin-top:10px;align-items:center"><input type="checkbox" id="shPast"> Also everyone who has already reported a problem here</label>
+        <label class="f" for="shN">Add a note <span class="muted">(optional)</span></label>
+        <textarea class="in" id="shN" rows="3" maxlength="500" placeholder="e.g. Use this for anything in the building that needs fixing."></textarea>
+        <div class="small muted" style="margin-top:8px">They see it from <b>I Need HQ</b> on behalf of ${esc(ME.org.name)}; replies come to you (${esc(ME.user.email)}). Each person gets their own email, so nobody sees the others’ addresses. Only email people who expect to hear from your organization.</div>
+        <div id="shOut" style="margin-top:12px"></div><div class="err" id="shErr" role="alert"></div></form>
+      <div class="mf"><button class="btn ghost" data-close>Cancel</button><button class="btn" form="shF" id="shPrev">Review</button><button class="btn pri" id="shGo" hidden>Send</button></div>`);
+    const body = confirm => ({ emails: $('#shE').value, includePast: $('#shPast').checked, note: $('#shN').value, confirm });
+    for (const id of ['#shE', '#shPast', '#shN']) $(id).addEventListener('input', () => { $('#shGo').hidden = true; $('#shPrev').hidden = false; $('#shOut').innerHTML = ''; });
+    $('#shF').addEventListener('submit', async e => { e.preventDefault(); $('#shErr').textContent = '';
+      try { const p = (await call('org/share-link', { method: 'POST', body: body(false) })).preview;
+        $('#shOut').innerHTML = `<div class="note">This will email <b>${p.recipients}</b> ${p.recipients === 1 ? 'person' : 'people'}${p.past ? ` (including ${p.past} who reported before)` : ''}. You can send ${p.leftToday} more today.<br><span class="small">Their link: <b>${esc(pub)}</b></span></div>`;
+        const ok = p.recipients <= p.leftToday; $('#shGo').hidden = !ok; $('#shPrev').hidden = ok;
+        if (!ok) $('#shErr').textContent = `That’s more than today’s limit (${p.leftToday} left). Remove some addresses or send the rest tomorrow.`;
+        else $('#shGo').textContent = `Send to ${p.recipients} ${p.recipients === 1 ? 'person' : 'people'}`;
+      } catch (err) { $('#shErr').textContent = err.message; } });
+    $('#shGo').addEventListener('click', async () => { const b = $('#shGo'); b.disabled = true;
+      try { const r = await call('org/share-link', { method: 'POST', body: body(true) }); closeModal(); toast(`Sent to ${r.sent} ${r.sent === 1 ? 'person' : 'people'}`); } catch (err) { $('#shErr').textContent = err.message; b.disabled = false; } });
+  },
   open() {
     const pub = `${location.origin}/r/${ME.org.slug}`;
     $('#v-qr').innerHTML = `<div class="card pad noprint"><div class="stepq">QR codes for your rooms</div>
       <div class="stepsub">Print one for each room. Scanning it opens your help page with the location filled in.</div>
-      <div class="note" style="margin-top:12px">Your help code: <span class="helpcode">${esc(ME.org.code)}</span> &nbsp;·&nbsp; Your help page: <b>${esc(pub)}</b> <button class="btn sm" id="cpPub">Copy link</button></div>
+      <div class="note" style="margin-top:12px">Your help code: <span class="helpcode">${esc(ME.org.code)}</span> &nbsp;·&nbsp; Your help page: <b>${esc(pub)}</b> <button class="btn sm" id="cpPub">Copy link</button>${isStaff() ? ' <button class="btn sm pri" id="shareLink">✉️ Email the link to your users</button>' : ''}</div>
       <label class="f" for="qrLocs">Locations, one per line</label><textarea class="in" id="qrLocs" maxlength="4000">${esc(store.get('ihq.qrlocs', 'Office #22\nConference Room B\n2nd Floor Restroom\nFront Lobby'))}</textarea>
       <label class="f" for="qrCat">Pre-select a category (optional)</label><select class="in" id="qrCat"><option value="">None</option>${ME.org.categories.map(k => `<option value="${esc(k)}" ${store.get('ihq.qrcat', '') === k ? 'selected' : ''}>${esc(catLabel(k))}</option>`).join('')}</select>
       <div id="qrTopicBox" hidden><label class="f" for="qrTopic">Custom category <span class="muted">(optional)</span></label>
@@ -288,6 +312,7 @@ const QR = {
     $('#kiosk').addEventListener('click', () => copy(pub + '?kiosk=1'));
     $('#qrPrint').addEventListener('click', () => window.print());
     $('#qrGo').addEventListener('click', () => this.gen());
+    $('#shareLink')?.addEventListener('click', () => this.share());
     const topicUi = () => { $('#qrTopicBox').hidden = $('#qrCat').value !== 'other'; };
     $('#qrCat').addEventListener('change', () => { topicUi(); if ($('#qrCat').value === 'other') $('#qrTopic').focus(); }); topicUi();
     this.gen();

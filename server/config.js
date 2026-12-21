@@ -32,6 +32,7 @@ const config = {
   PRICE_MONTHLY_USD: +env.PRICE_MONTHLY_USD || 15,   // shown on the Billing page (Stripe charges the price above)
   PRICE_YEARLY_USD: +env.PRICE_YEARLY_USD || 12,     // per seat per month, billed yearly
   MIN_SEATS: +env.MIN_SEATS || 2,
+  SHARE_LINK_DAILY_MAX: +env.SHARE_LINK_DAILY_MAX || 100,   // "email your users the link": recipients per host per day (Resend free plan: 100/day)
   TRIAL_DAYS: +env.TRIAL_DAYS || 14,
   TRIAL_SEATS: +env.TRIAL_SEATS || 3,
   MAX_SEATS: +env.MAX_SEATS || 500,
