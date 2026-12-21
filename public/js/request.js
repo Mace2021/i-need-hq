@@ -382,7 +382,7 @@ const Org = {
 
 /* ---------------- boot ---------------- */
 (async () => {
-  if (kiosk) $('#nav').hidden = true;
+  if (kiosk) { $('#nav').hidden = true; document.body.classList.add('kiosk'); }
   if (location.pathname === '/track') {
     $('#navTrack').classList.add('on');
     const code = decodeURIComponent(location.hash.slice(1));

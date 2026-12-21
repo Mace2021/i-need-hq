@@ -57,7 +57,7 @@ function authView(kind, msg = '', extra = {}) {
       <label class="f" for="aE">Email</label><input class="in" id="aE" type="email" autocomplete="username" maxlength="254" required>
       <label class="f" for="aP">Password</label><input class="in" id="aP" type="password" autocomplete="current-password" maxlength="200" required>
       <div class="err" id="aErr" role="alert"></div><button class="btn pri block" style="margin-top:14px">Sign in</button></form>
-      <div class="row" style="justify-content:space-between;margin-top:14px"><a href="#" id="forgot">Forgot password?</a><a href="/">← Back to the I Need button</a></div>`;
+      <div class="row" style="justify-content:space-between;margin-top:14px"><a href="#" id="forgot">Forgot password?</a><a href="/">← Back to the I Need HQ button</a></div>`;
     bindTabs(); $('#aE').focus();
     $('#forgot').addEventListener('click', e => { e.preventDefault(); authView('forgot'); });
     $('#f').addEventListener('submit', async e => {

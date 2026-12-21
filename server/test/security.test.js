@@ -253,3 +253,12 @@ test('activity log: full export (owner/admin only) includes everything and is it
   const after = await A.c('GET', '/api/audit');
   assert.equal(after.b.entries[0].action, 'audit.exported', 'exports are recorded');
 });
+
+test('privacy page and footer: contact + privacy link on every page', async () => {
+  const pr = await fetch(base + '/privacy');
+  assert.equal(pr.status, 200); const html = await pr.text();
+  assert.match(html, /Privacy policy/); assert.match(html, /elvizbiz@gmail\.com/); assert.match(html, /never receive, record or store audio/);
+  assert.match(pr.headers.get('content-security-policy'), /script-src 'self'/);
+  for (const p of ['/', '/app', '/track']) { const h = await (await fetch(base + p)).text(); assert.match(h, /href="\/privacy"/, p); assert.match(h, /mailto:elvizbiz@gmail\.com/, p); }
+  assert.match(await (await fetch(base + '/.well-known/security.txt')).text(), /Contact: mailto:elvizbiz@gmail\.com/);
+});

@@ -598,11 +598,12 @@ app.post('/api/billing/portal', auth, role('owner'), ah(async (req, res) => res.
 const pub = path.join(__dirname, '..', 'public');
 // Responsible-disclosure contact (RFC 9116). Served explicitly because dot-folders are blocked below.
 app.get('/.well-known/security.txt', (req, res) => res.type('text').send(
-  `Contact: mailto:security@${CANONICAL.hostname}\nExpires: ${new Date(Date.now() + 365 * 864e5).toISOString()}\nPreferred-Languages: en\nCanonical: ${config.APP_URL}/.well-known/security.txt\n`));
+  `Contact: mailto:elvizbiz@gmail.com\nExpires: ${new Date(Date.now() + 365 * 864e5).toISOString()}\nPreferred-Languages: en\nCanonical: ${config.APP_URL}/.well-known/security.txt\n`));
 const page = f => (req, res) => res.set('Cache-Control', 'no-cache').sendFile(path.join(pub, f));
 app.get('/', page('request.html'));
 app.get('/app', page('app.html'));
 app.get('/track', page('request.html'));
+app.get('/privacy', page('privacy.html'));
 app.get('/r/:slug', page('request.html'));
 // Pages, scripts and styles are always revalidated (ETag → fast 304), so an update can never pair a new page
 // with an old cached script. Images can be cached for a day.
