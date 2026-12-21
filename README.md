@@ -68,6 +68,10 @@ Requesters never need an account. They track tickets with a private 12-character
 ## Activity log
 Owners and admins see a tamper-evident log (each entry is chained by hash; the page shows whether the chain verifies). Click any column (When, Who, What, Target, IP) to sort; click again to reverse. **⬇ Export CSV** downloads the full log (not just the latest 300 rows) as a spreadsheet-safe CSV, and the export itself is recorded in the log.
 
+**Deleting records (privacy policy §8–9).** Owners/admins can delete any single record (🗑, with a reason) or use **🗑 Delete a person’s data**: enter an email, preview what will go (their tickets + photos, follows, sent-email records, log records), then delete. After a deletion the chain is re-sealed so it still verifies, and a note (count + reason, no personal details) is added; those notes can’t be deleted. Owners can **close the account** under Billing (type the org name + password; paid Stripe subscriptions must be cancelled first): everything for that host is deleted immediately.
+
+**Automatic retention** (every 6 hours): expired sessions and one-time links are removed; sent-email records after 90 days (`OUTBOX_RETENTION_DAYS`); activity-log records after 1 year (`AUDIT_RETENTION_DAYS`). Server backups are deleted after 14 days.
+
 ## Operator tools (on the Oracle server)
 - `sudo ihq-email`: set the SMTP account (password typed hidden) and send a test email.
 - `sudo ihq-admin hosts | extend-trial <code> <days> | seats <code> <n> | activate <code> [days] | test-email <address>`

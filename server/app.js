@@ -596,8 +596,80 @@ app.get('/api/audit', auth, role('owner', 'admin'), (req, res) => {
   const mine = db().audit.filter(a => a.orgId === req.org.id);
   if (req.query.all === '1') audit(req, 'audit.exported', '', `${mine.length} entries`);
   res.json({ intact: store.verifyAudit(), total: mine.length,
-    entries: (req.query.all === '1' ? mine : mine.slice(-300)).reverse().map(({ prev, hash, orgId, ...a }) => a) });
+    entries: (req.query.all === '1' ? mine : mine.slice(-300)).reverse().map(({ prev, hash, orgId, ...a }) => ({ id: hash, ...a })) });
 });
+
+// ======================= PRIVACY: deleting records (privacy policy §8–9) =======================
+const KEEP = new Set(['audit.deleted', 'data.erased', 'audit.retention']);   // records of deletions are kept for accountability
+function eraseTickets(d, ids) {
+  for (const t of d.tickets) if (ids.has(t.id)) for (const a of Object.values(t.attachments || {})) store.delBlob(a.id);
+  d.tickets = d.tickets.filter(t => !ids.has(t.id));
+}
+// Delete one activity-log record (e.g. a person asked for it to be removed). The deletion itself is logged.
+app.delete('/api/audit/:id', auth, role('owner', 'admin'), (req, res) => {
+  const e = db().audit.find(a => a.hash === req.params.id && a.orgId === req.org.id);
+  if (!e) return fail(res, 404, 'That record no longer exists. Reload the log.');
+  if (KEEP.has(e.action)) return fail(res, 400, 'Records of deletions are kept so there’s a trail of what was removed. They contain no personal details.');
+  const reason = ['request', 'mistake', 'other'].includes(req.body.reason) ? req.body.reason : 'other';
+  store.tx(d => { d.audit = d.audit.filter(a => a !== e); store.resealAudit(); audit(req, 'audit.deleted', '', `1 record (${e.action}, ${e.at.slice(0, 16).replace('T', ' ')} UTC) · reason: ${reason}`); });
+  res.json({ ok: true });
+});
+// Everything about one person (by email): their tickets (with photos), emails sent to them, and log records about them.
+function personData(org, email) {
+  const d = db(), mineT = d.tickets.filter(t => t.orgId === org.id && (t.email === email || (t.watchers || []).some(w => w.email === email)));
+  const own = new Set(mineT.filter(t => t.email === email).map(t => t.id)), followed = mineT.filter(t => !own.has(t.id)).map(t => t.id);
+  const logs = d.audit.filter(a => a.orgId === org.id && !KEEP.has(a.action) && (a.actor.toLowerCase().includes(email) || String(a.target).toLowerCase() === email || String(a.detail).toLowerCase().includes(email) || own.has(a.target)));
+  const mail = d.outbox.filter(m => m.orgId === org.id && [].concat(m.to).some(x => String(x).toLowerCase() === email));
+  return { own, followed, logs, mail };
+}
+app.post('/api/privacy/person', auth, role('owner', 'admin'), S.limit('erase', 60, 3600e3), (req, res) => {
+  const email = normEmail(req.body.email); if (!emailOk(email)) return fail(res, 400, 'Enter a valid email address.');
+  if (db().users.some(u => u.orgId === req.org.id && u.email === email)) return fail(res, 400, 'That’s a member of your team. Remove them under Team first, then delete their records here.');
+  const p = personData(req.org, email);
+  if (!req.body.confirm) return res.json({ preview: { tickets: p.own.size, following: p.followed.length, logs: p.logs.length, emails: p.mail.length } });
+  store.tx(d => {
+    eraseTickets(d, p.own);
+    for (const t of d.tickets) if (p.followed.includes(t.id)) t.watchers = (t.watchers || []).filter(w => w.email !== email);
+    const logs = new Set(p.logs), mail = new Set(p.mail);
+    d.audit = d.audit.filter(a => !logs.has(a)); d.outbox = d.outbox.filter(m => !mail.has(m));
+    store.resealAudit();
+    audit(req, 'data.erased', '', `A person’s data was deleted on request: ${p.own.size} ticket(s), ${p.followed.length} follow(s), ${p.logs.length} log record(s), ${p.mail.length} email record(s)`);
+  });
+  res.json({ ok: true, deleted: { tickets: p.own.size, following: p.followed.length, logs: p.logs.length, emails: p.mail.length } });
+});
+// Close a host account: deletes the organization and everything in it, immediately (backups age out within 14 days).
+app.post('/api/org/close', auth, role('owner'), S.limit('close', 5, 3600e3), (req, res) => {
+  const org = req.org, s = org.subscription;
+  if (String(req.body.confirm || '').trim() !== org.name) return fail(res, 400, `Type your organization’s name (“${org.name}”) exactly to confirm.`);
+  if (!S.verifyPassword(String(req.body.password || ''), req.user.passHash)) return fail(res, 400, 'Password is incorrect.');
+  if (s.stripeSubscriptionId && ['active', 'trialing', 'past_due'].includes(s.status)) return fail(res, 400, 'Cancel your paid subscription first (Billing → Manage subscription), then close the account.');
+  store.tx(d => {
+    const users = new Set(d.users.filter(u => u.orgId === org.id).map(u => u.id));
+    eraseTickets(d, new Set(d.tickets.filter(t => t.orgId === org.id).map(t => t.id)));
+    d.users = d.users.filter(u => !users.has(u.id)); d.sessions = d.sessions.filter(x => !users.has(x.userId)); d.tokens = d.tokens.filter(t => !users.has(t.userId));
+    d.outbox = d.outbox.filter(m => m.orgId !== org.id); d.audit = d.audit.filter(a => a.orgId !== org.id); d.orgs = d.orgs.filter(o => o !== org);
+    store.resealAudit();
+    store.audit({ orgId: '', actor: 'system', action: 'org.deleted', target: org.id, detail: 'Host closed its account; all its data was deleted', ip: '' });
+  });
+  setSessionCookie(res, '', 0); res.json({ ok: true });
+});
+
+// ======================= RETENTION: automatic clean-up (privacy policy §8) =======================
+function housekeeping() {
+  const t = Date.now(), auditCut = new Date(t - config.AUDIT_RETENTION_DAYS * 864e5).toISOString(), mailCut = new Date(t - config.OUTBOX_RETENTION_DAYS * 864e5).toISOString();
+  const d = db(), before = { s: d.sessions.length, k: d.tokens.length, m: d.outbox.length, a: d.audit.length };
+  const live = x => t - new Date(x.lastSeen) <= config.SESSION_IDLE_MIN * 60e3 && t - new Date(x.createdAt) <= config.SESSION_MAX_HOURS * 3600e3;
+  const old = d.audit.filter(a => a.at < auditCut && a.action !== 'audit.retention').length;
+  if (d.sessions.some(x => !live(x)) || d.tokens.some(k => t > new Date(k.expiresAt)) || d.outbox.some(m => m.status !== 'queued' && m.at < mailCut) || old) store.tx(d => {
+    d.sessions = d.sessions.filter(live);
+    d.tokens = d.tokens.filter(k => t <= new Date(k.expiresAt));
+    d.outbox = d.outbox.filter(m => m.status === 'queued' || m.at >= mailCut);
+    if (old) { d.audit = d.audit.filter(a => a.at >= auditCut || a.action === 'audit.retention'); store.resealAudit();
+      store.audit({ orgId: '', actor: 'system', action: 'audit.retention', target: '', detail: `${old} record(s) older than ${config.AUDIT_RETENTION_DAYS} days deleted`, ip: '' }); }
+  });
+  return { sessions: before.s - db().sessions.length, tokens: before.k - db().tokens.length, emails: before.m - db().outbox.length, logs: old };
+}
+housekeeping(); setInterval(housekeeping, 6 * 3600e3).unref();
 
 // ======================= BILLING (owner only) — one subscription per host =======================
 const stripeReady = () => !!(config.STRIPE_SECRET_KEY && config.STRIPE_PRICE_ID);
@@ -648,4 +720,4 @@ app.use((err, req, res, _next) => {
   fail(res, 500, err.expose ? err.message : (/billing|subscription|seats/i.test(err.message) ? err.message : 'Something went wrong. Please try again.'));
 });
 
-module.exports = { app, store, mailer, drainMail };
+module.exports = { housekeeping, app, store, mailer, drainMail };

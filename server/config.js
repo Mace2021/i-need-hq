@@ -15,6 +15,9 @@ const config = {
   TRUST_PROXY: env.TRUST_PROXY || '',      // e.g. "1" behind one reverse proxy / load balancer
   POW_BITS: +env.POW_BITS || 16,           // anti-bot proof-of-work difficulty for public forms
   POW_MIN_AGE_MS: env.POW_MIN_AGE_MS !== undefined ? +env.POW_MIN_AGE_MS : 2500, // humans can't fill a form faster than this
+  // Retention (privacy policy §8)
+  AUDIT_RETENTION_DAYS: +env.AUDIT_RETENTION_DAYS || 365,
+  OUTBOX_RETENTION_DAYS: +env.OUTBOX_RETENTION_DAYS || 90,
   SESSION_IDLE_MIN: +env.SESSION_IDLE_MIN || 30,
   SESSION_MAX_HOURS: +env.SESSION_MAX_HOURS || 12,
   REQUIRE_MFA_FOR_ADMINS: env.REQUIRE_MFA_FOR_ADMINS === '1',

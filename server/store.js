@@ -34,6 +34,13 @@ class Store {
     e.hash = sha256(e.prev + JSON.stringify({ ...e, hash: undefined }));
     this.db.audit.push(e);
   }
+  delBlob(id) { if (!/^[0-9a-f]{32}$/.test(id)) return; try { fs.unlinkSync(path.join(this.blobs, id)); } catch {} }
+  /** After entries are deleted (on request, or by the retention policy), re-link the chain so verification
+   *  keeps working. The deletion itself is always recorded as a new entry by the caller. */
+  resealAudit() {
+    let prev = '0';
+    for (const e of this.db.audit) { e.prev = prev; e.hash = undefined; e.hash = sha256(e.prev + JSON.stringify({ ...e, hash: undefined })); prev = e.hash; }
+  }
   verifyAudit() {
     let prev = '0';
     for (const e of this.db.audit) { if (e.prev !== prev || e.hash !== sha256(e.prev + JSON.stringify({ ...e, hash: undefined }))) return false; prev = e.hash; }

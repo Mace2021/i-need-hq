@@ -8,7 +8,7 @@ process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'ihq-test-'));
 process.env.POW_BITS = '8'; process.env.POW_MIN_AGE_MS = '0';
 process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_123';
 process.env.TRIAL_SEATS = '3';
-const { app, store, mailer, drainMail } = require('../app');
+const { app, store, mailer, drainMail, housekeeping } = require('../app');
 const S = require('../security');
 
 let base, srv;
@@ -283,4 +283,71 @@ test('custom categories: host adds "Kitchen", it shows on the help page, takes t
   assert.ok(!del.b.org.categories.includes(key));
   const list = (await A.c('GET', '/api/tickets')).b.tickets.find(x => x.id === t.b.id);
   assert.equal(list.categoryLabel, 'Kitchen', 'old tickets keep their label');
+});
+
+test('activity log: delete one record — chain still verifies, deletion is noted, deletion notes can’t be deleted', async () => {
+  const before = await A.c('GET', '/api/audit');
+  const victim = before.b.entries.find(e => e.action === 'ticket.created');
+  assert.ok(victim.id);
+  assert.equal((await B.c('DELETE', `/api/audit/${victim.id}`, { reason: 'request' })).s, 404, 'another host can’t delete it');
+  const del = await A.c('DELETE', `/api/audit/${victim.id}`, { reason: 'request' });
+  assert.equal(del.s, 200, JSON.stringify(del.b));
+  const after = await A.c('GET', '/api/audit');
+  assert.equal(after.b.intact, true, 'log still verifies after deletion');
+  assert.ok(!after.b.entries.some(e => e.id === victim.id));
+  const note = after.b.entries[0]; assert.equal(note.action, 'audit.deleted'); assert.match(note.detail, /reason: request/);
+  assert.doesNotMatch(note.detail, /@/, 'no personal details in the note');
+  assert.equal((await A.c('DELETE', `/api/audit/${note.id}`, {})).s, 400, 'deletion notes are kept');
+  assert.equal(store.verifyAudit(), true);
+});
+
+test('delete a person’s data on request: preview, then tickets/photos/emails/log records go; team members protected', async () => {
+  const who = 'erase.me@example.com';
+  const t1 = await ticket(A.org.slug, A.org.id, { email: who, description: 'Please delete me later' });
+  assert.equal(t1.s, 201); await drainMail();
+  assert.equal((await A.c('POST', '/api/privacy/person', { email: 'pat.owner' })).s, 400);
+  const pv = await A.c('POST', '/api/privacy/person', { email: who });
+  assert.equal(pv.s, 200); assert.ok(pv.b.preview.tickets >= 1); assert.ok(pv.b.preview.logs >= 1); assert.ok(pv.b.preview.emails >= 1);
+  assert.ok((await A.c('GET', '/api/tickets')).b.tickets.some(t => t.id === t1.b.id), 'preview deletes nothing');
+  const go = await A.c('POST', '/api/privacy/person', { email: who, confirm: true });
+  assert.equal(go.s, 200); assert.equal(go.b.deleted.tickets, pv.b.preview.tickets);
+  assert.ok(!(await A.c('GET', '/api/tickets')).b.tickets.some(t => t.id === t1.b.id));
+  assert.equal((await A.c('POST', '/api/privacy/person', { email: who })).b.preview.tickets, 0);
+  const log = await A.c('GET', '/api/audit'); assert.equal(log.b.intact, true); assert.equal(log.b.entries[0].action, 'data.erased');
+  assert.ok(!JSON.stringify(log.b.entries).includes(who), 'nothing about them remains in the log');
+  const owner = (await A.c('GET', '/api/auth/me')).b.user.email;
+  assert.equal((await A.c('POST', '/api/privacy/person', { email: owner })).s, 400, 'team members are removed under Team first');
+  assert.equal((await client()('POST', '/api/privacy/person', { email: who })).s, 401);
+});
+
+test('retention clean-up: expired sessions/links, 90-day email records and 1-year log records are removed automatically', async () => {
+  const old = new Date(Date.now() - 400 * 864e5).toISOString();
+  store.tx(d => {
+    d.sessions.push({ idHash: 'x'.repeat(64), userId: 'nobody', orgId: 'none', csrf: 'x', createdAt: old, lastSeen: old, ip: '1.2.3.4', ua: 'old' });
+    d.tokens.push({ hash: 'y'.repeat(64), type: 'reset', userId: 'nobody', expiresAt: old });
+    d.outbox.push({ id: 'old-mail', to: ['a@example.com'], subject: 'old', at: old, status: 'sent' });
+    d.audit.unshift({ at: old, orgId: 'none', actor: 'old', action: 'old.thing', target: '', detail: '', ip: '' }); store.resealAudit();
+  });
+  const r = housekeeping();
+  assert.ok(r.sessions >= 1 && r.tokens >= 1 && r.emails >= 1 && r.logs >= 1, JSON.stringify(r));
+  assert.ok(!store.d.audit.some(a => a.action === 'old.thing')); assert.equal(store.verifyAudit(), true);
+  assert.equal(store.d.audit.at(-1).action, 'audit.retention');
+});
+
+test('close account: owner only, needs exact name + password, deletes everything and the help page stops', async () => {
+  const c = B.c, org = (await c('GET', '/api/auth/me')).b.org, name = org.name;
+  await ticket(org.slug, org.id, { description: 'something' });
+  assert.equal((await c('POST', '/api/org/close', { confirm: name.toLowerCase() + 'x', password: PW })).s, 400, 'name must match exactly');
+  assert.equal((await c('POST', '/api/org/close', { confirm: name, password: 'wrong-password-123' })).s, 400);
+  assert.equal((await A.c('POST', '/api/org/close', { confirm: name, password: PW })).s, 400, 'another host’s owner can’t close it');
+  store.tx(d => { const o = d.orgs.find(x => x.id === org.id); o.subscription.stripeSubscriptionId = 'sub_test'; o.subscription.status = 'active'; });
+  assert.match((await c('POST', '/api/org/close', { confirm: name, password: PW })).b.error, /Cancel your paid subscription/, 'won’t delete while still being billed');
+  store.tx(d => { d.orgs.find(x => x.id === org.id).subscription.status = 'canceled'; });
+  const cl = await c('POST', '/api/org/close', { confirm: name, password: PW }); assert.equal(cl.s, 200, JSON.stringify(cl.b));
+  assert.equal((await client()('GET', `/api/public/org/${org.slug}`)).s, 404, 'help page gone');
+  assert.ok(!store.d.users.some(u => u.orgId === org.id));
+  assert.ok(!store.d.tickets.some(t => t.orgId === org.id) && !store.d.audit.some(a => a.orgId === org.id));
+  assert.equal(store.verifyAudit(), true);
+  assert.ok(!(await c('GET', '/api/auth/me')).b.user, 'signed out');
+  assert.equal((await A.c('GET', '/api/audit')).b.intact, true, 'other hosts unaffected');
 });
