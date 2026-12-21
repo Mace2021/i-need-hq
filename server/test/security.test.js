@@ -348,6 +348,17 @@ test('retention clean-up: expired sessions/links, 90-day email records and 1-yea
   assert.equal(store.d.audit.at(-1).action, 'audit.retention');
 });
 
+test('billing: monthly and yearly plans with a 2-seat minimum; owner only', async () => {
+  const b = await A.c('GET', '/api/billing');
+  assert.equal(b.s, 200); assert.equal(b.b.prices.month.perSeat, 15); assert.equal(b.b.prices.year.perSeat, 12); assert.equal(b.b.minSeats, 2);
+  const r = await A.c('POST', '/api/billing/checkout', { seats: 1, interval: 'year' });
+  assert.equal(r.s, 200);
+  const sub = store.d.orgs.find(o => o.id === A.org.id).subscription;
+  assert.equal(sub.interval, 'year'); assert.ok(sub.seats >= 2, 'at least 2 seats');
+  assert.equal((await A.c('POST', '/api/billing/seats', { seats: 1 })).s, 400, 'paid plans can’t go below 2 seats');
+  assert.equal((await A.c('GET', '/api/auth/me')).b.org.subscription.interval, 'year');
+});
+
 test('close account: owner only, needs exact name + password, deletes everything and the help page stops', async () => {
   const c = B.c, org = (await c('GET', '/api/auth/me')).b.org, name = org.name;
   await ticket(org.slug, org.id, { description: 'something' });

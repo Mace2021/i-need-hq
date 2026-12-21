@@ -86,7 +86,7 @@ Copy `.env.example` to `.env`, then run `node --env-file=.env server/server.js`.
 | `DATA_KEY`, `APP_SECRET` | Encryption and signing keys (generate random 32-byte values) |
 | `APP_URL` | Your https:// address (used in email links and QR codes) |
 | `SMTP_*`, `MAIL_FROM` | Real email delivery |
-| `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET` | Billing: create a **per-seat recurring price** in Stripe; point a webhook at `/api/billing/webhook` with `checkout.session.completed`, `customer.subscription.*` and `invoice.payment_failed` |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_MONTHLY`, `STRIPE_PRICE_YEARLY` | Payments. On the server just run **`sudo ihq-stripe`** (hidden input, checks the keys with Stripe). Product “I Need HQ Team”: per-seat recurring prices $15/month and $12/month billed yearly ($144/yr). Webhook → `https://ineedhq.com/api/billing/webhook` with `checkout.session.completed`, `customer.subscription.created/updated/deleted`, `invoice.payment_failed`. Minimum 2 seats (`MIN_SEATS`); display prices `PRICE_MONTHLY_USD`/`PRICE_YEARLY_USD` |
 | `REQUIRE_MFA_FOR_ADMINS=1` | Forces two-step verification for owners and admins |
 | `TRIAL_DAYS`, `TRIAL_SEATS` | Free trial length and seats |
 

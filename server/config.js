@@ -26,7 +26,12 @@ const config = {
   BILLING_MODE: env.BILLING_MODE || (env.STRIPE_SECRET_KEY ? 'stripe' : 'dev'),
   STRIPE_SECRET_KEY: env.STRIPE_SECRET_KEY || '',
   STRIPE_WEBHOOK_SECRET: env.STRIPE_WEBHOOK_SECRET || '',
-  STRIPE_PRICE_ID: env.STRIPE_PRICE_ID || '',   // per-seat recurring price; quantity = seats
+  STRIPE_PRICE_ID: env.STRIPE_PRICE_ID || '',   // (older single price; used as the monthly price if STRIPE_PRICE_MONTHLY is unset)
+  STRIPE_PRICE_MONTHLY: env.STRIPE_PRICE_MONTHLY || env.STRIPE_PRICE_ID || '',   // per-seat, billed monthly; quantity = seats
+  STRIPE_PRICE_YEARLY: env.STRIPE_PRICE_YEARLY || '',                            // per-seat, billed yearly
+  PRICE_MONTHLY_USD: +env.PRICE_MONTHLY_USD || 15,   // shown on the Billing page (Stripe charges the price above)
+  PRICE_YEARLY_USD: +env.PRICE_YEARLY_USD || 12,     // per seat per month, billed yearly
+  MIN_SEATS: +env.MIN_SEATS || 2,
   TRIAL_DAYS: +env.TRIAL_DAYS || 14,
   TRIAL_SEATS: +env.TRIAL_SEATS || 3,
   MAX_SEATS: +env.MAX_SEATS || 500,

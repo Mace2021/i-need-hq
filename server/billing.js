@@ -27,11 +27,13 @@ const isActive = org => {
   return false;
 };
 
-async function checkoutUrl(org, owner, seats) {
-  if (org.subscription.stripeSubscriptionId && ['active', 'past_due'].includes(org.subscription.status)) throw new Error('This host already has a subscription. Use “Manage billing”.');
+const priceFor = interval => interval === 'year' ? config.STRIPE_PRICE_YEARLY : config.STRIPE_PRICE_MONTHLY;
+async function checkoutUrl(org, owner, seats, interval = 'month') {
+  if (org.subscription.stripeSubscriptionId && ['active', 'past_due'].includes(org.subscription.status)) throw new Error('This host already has a subscription. Use “Manage subscription”.');
+  const price = priceFor(interval); if (!price) throw new Error(interval === 'year' ? 'Yearly billing isn’t available yet. Choose monthly.' : 'Monthly billing isn’t available yet.');
   const s = await stripe('POST', 'checkout/sessions', {
     mode: 'subscription', client_reference_id: org.id, customer_email: owner.email,
-    line_items: { 0: { price: config.STRIPE_PRICE_ID, quantity: seats } },
+    line_items: { 0: { price, quantity: seats } }, allow_promotion_codes: 'true', billing_address_collection: 'auto',
     subscription_data: { metadata: { orgId: org.id } }, metadata: { orgId: org.id },
     success_url: `${config.APP_URL}/app#billing`, cancel_url: `${config.APP_URL}/app#billing`,
   });
@@ -65,7 +67,8 @@ function applySubscription(org, sub) {
   if (item) { s.stripeItemId = item.id; s.seats = Math.min(config.MAX_SEATS, Math.max(1, item.quantity || 1)); }
   s.status = { active: 'active', trialing: 'active', past_due: 'past_due', unpaid: 'canceled', canceled: 'canceled', incomplete: 'past_due', incomplete_expired: 'canceled' }[sub.status] || s.status;
   if (sub.current_period_end || item?.current_period_end) s.currentPeriodEnd = new Date((sub.current_period_end || item.current_period_end) * 1000).toISOString();
+  if (item?.price?.recurring?.interval) s.interval = item.price.recurring.interval;
   s.plan = 'paid';
 }
 
-module.exports = { isActive, checkoutUrl, portalUrl, setSeats, verifyWebhook, applySubscription };
+module.exports = { stripe, priceFor, isActive, checkoutUrl, portalUrl, setSeats, verifyWebhook, applySubscription };

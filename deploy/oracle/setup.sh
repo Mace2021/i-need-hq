@@ -192,7 +192,7 @@ WantedBy=timers.target
 EOF
 systemctl daemon-reload && systemctl enable --now ihq-autodeploy.timer >/dev/null
 
-say "Operator tools: ihq-email, ihq-admin"
+say "Operator tools: ihq-email, ihq-stripe, ihq-admin"
 cat > /usr/local/bin/ihq-admin <<'EOF2'
 #!/usr/bin/env bash
 # Pause the app while host data changes, so nothing is overwritten.
@@ -231,6 +231,35 @@ read -rp "Send a test email to: " T
 [ -n "$T" ] && runuser -u ihq -- node --env-file=/etc/i-need-hq.env /opt/i-need-hq/server/admin.js test-email "$T"
 EOF2
 chmod 755 /usr/local/bin/ihq-email
+cat > /usr/local/bin/ihq-stripe <<'EOF3'
+#!/usr/bin/env bash
+# Connect Stripe payments. Keys are typed hidden, checked with Stripe, and stored only in /etc/i-need-hq.env.
+set -e
+[ "$(id -u)" = 0 ] || { echo "Run with sudo."; exit 1; }
+echo "Stripe setup. Copy these from your Stripe dashboard (Developers > API keys / Webhooks; Product catalog > I Need HQ Team)."
+read -rsp "Secret key (sk_live_... or sk_test_..., hidden): " K; echo
+read -rsp "Webhook signing secret (whsec_..., hidden): " W; echo
+read -rp  "Monthly price ID (price_...): " PM
+read -rp  "Yearly price ID (price_..., Enter to skip): " PYR
+case "$K" in sk_live_*|sk_test_*|rk_live_*|rk_test_*) ;; *) echo "That doesn't look like a Stripe secret key."; exit 1;; esac
+case "$W" in whsec_*) ;; *) echo "The webhook signing secret starts with whsec_."; exit 1;; esac
+chk() { curl -fsS -4 -u "$K:" "https://api.stripe.com/v1/prices/$1" >/dev/null 2>&1; }
+chk "$PM" || { echo "Stripe didn't accept the key + monthly price ID together (key and price must be from the same mode: live or test)."; exit 1; }
+[ -z "$PYR" ] || chk "$PYR" || { echo "Stripe didn't accept the yearly price ID."; exit 1; }
+IHQ_K="$K" IHQ_W="$W" IHQ_PM="$PM" IHQ_PY="$PYR" python3 -c '
+import os
+q = lambda v: "\"" + v.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+path = "/etc/i-need-hq.env"; lines = open(path).read().splitlines()
+vals = {"BILLING_MODE": q("stripe"), "STRIPE_SECRET_KEY": q(os.environ["IHQ_K"]), "STRIPE_WEBHOOK_SECRET": q(os.environ["IHQ_W"]),
+        "STRIPE_PRICE_MONTHLY": q(os.environ["IHQ_PM"]), "STRIPE_PRICE_YEARLY": q(os.environ["IHQ_PY"])}
+out = [l for l in lines if l.split("=", 1)[0] not in vals and not l.startswith("STRIPE_PRICE_ID=")] + [k + "=" + v for k, v in vals.items()]
+open(path, "w").write("\n".join(out) + "\n")
+'
+chmod 640 /etc/i-need-hq.env; chown root:ihq /etc/i-need-hq.env
+systemctl restart i-need-hq; sleep 2
+if curl -fsS http://127.0.0.1:3000/healthz >/dev/null; then echo "Stripe connected (${K:0:8}...). Owners can now subscribe under Billing."; else echo "App didn't restart. See: sudo journalctl -u i-need-hq -n 30"; fi
+EOF3
+chmod 755 /usr/local/bin/ihq-stripe
 
 sleep 2
 say "Done"
@@ -240,6 +269,7 @@ echo "Point GoDaddy DNS:  A  @  →  $IP     and   A  www  →  $IP"
 echo "HTTPS turns on automatically a few minutes after DNS points here."
 [ "${FIRST_RUN:-0}" = 1 ] && echo "IMPORTANT: back up your encryption key now:  sudo grep DATA_KEY $ENVF   (store it in a password manager)"
 echo "Set up email:      sudo ihq-email"
+echo "Set up payments:   sudo ihq-stripe"
 echo "Manage hosts:      sudo ihq-admin hosts"
 if git ls-remote "$REPO" >/dev/null 2>&1; then echo "Auto-update:       ON ✅ (pushes to main go live within ~2 minutes)"
 else echo "Auto-update:       needs this read-only key added to GitHub → Mace2021/i-need-hq → Settings → Deploy keys:"; echo "AUTODEPLOY_KEY: $(cat "$KEYF.pub")"; fi

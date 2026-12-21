@@ -381,18 +381,32 @@ const Team = {
 const Billing = {
   async open() {
     let B; try { B = await call('billing'); } catch (e) { $('#v-billing').innerHTML = `<div class="note bad">${esc(e.message)}</div>`; return; }
-    const s = B.subscription, paid = s.plan === 'paid';
+    const s = B.subscription, paid = s.plan === 'paid', P = B.prices, canPay = B.mode !== 'stripe' || B.stripeReady;
+    let plan = store.get('ihq.plan', P.year.available ? 'year' : 'month'); if (!P[plan]?.available) plan = P.month.available ? 'month' : 'year';
+    const minSeats = Math.max(B.minSeats, B.seatsUsed);
     $('#v-billing').innerHTML = `<div class="ptop"><h1>Billing</h1></div>
       <div class="split"><div class="card pad"><h3>Your subscription</h3>
-        <p class="small muted">One subscription covers this host. You pay per team seat.</p>
+        <p class="small muted">One subscription covers this host. You pay per team member who handles tickets. People reporting problems are always free.</p>
         <dl class="kv"><dt>Status</dt><dd><span class="pill ${B.active ? 'active' : 'disabled'}">${esc(s.status)}</span></dd>
+          ${paid && s.interval ? `<dt>Plan</dt><dd>${s.interval === 'year' ? `Yearly · $${P.year.perSeat}/seat/month` : `Monthly · $${P.month.perSeat}/seat/month`}</dd>` : ''}
           ${s.status === 'trialing' ? `<dt>Trial ends</dt><dd>${fmt(s.trialEndsAt)}</dd>` : ''}${s.currentPeriodEnd ? `<dt>Renews</dt><dd>${fmt(s.currentPeriodEnd)}</dd>` : ''}
           <dt>Seats</dt><dd>${B.seatsUsed} used of ${s.seats}</dd></dl>
-        <div class="row" style="margin-top:16px">${!paid && (B.mode !== 'stripe' || B.stripeReady) ? '<button class="btn pri" id="bStart">Start subscription</button>' : ''}${!paid && B.mode === 'stripe' && !B.stripeReady ? '<p class="note small">Online payment is coming soon. Your trial keeps working, and support can extend it if you need more time.</p>' : ''}${paid && B.mode === 'stripe' ? '<button class="btn" id="bPortal">Manage billing &amp; invoices</button>' : ''}</div>
+        ${!paid && canPay ? `<h4 style="margin:18px 0 8px">Choose a plan</h4>
+          <div class="plans" role="radiogroup" aria-label="Billing period">
+            ${['month', 'year'].filter(k => P[k].available).map(k => `<button type="button" class="plan ${plan === k ? 'on' : ''}" data-plan="${k}" role="radio" aria-checked="${plan === k}">
+              <b>${k === 'year' ? 'Yearly' : 'Monthly'}</b><span class="amt">$${P[k].perSeat}</span><span class="small muted">per seat / month${k === 'year' ? ', billed yearly' : ''}</span>
+              ${k === 'year' && P.month.available ? `<span class="save">Save ${Math.round((1 - P.year.perSeat / P.month.perSeat) * 100)}%</span>` : ''}</button>`).join('')}</div>
+          <label class="f" for="pSeats">Seats <span class="muted">(minimum ${minSeats})</span></label>
+          <div class="row"><button class="btn" id="pMinus" aria-label="Fewer seats">−</button><input class="in bignum" id="pSeats" type="number" min="${minSeats}" max="500" value="${Math.max(minSeats, s.seats)}" style="width:110px"><button class="btn" id="pPlus" aria-label="More seats">+</button></div>
+          <p class="total" id="pTotal"></p>
+          <button class="btn pri" id="bStart">Continue to secure checkout →</button>
+          <p class="small muted" style="margin-top:8px">Payments are handled by Stripe. We never see your card number. Cancel anytime from “Manage subscription”.</p>` : ''}
+        ${!paid && !canPay ? '<p class="note small">Online payment is coming soon. Your trial keeps working, and support can extend it if you need more time.</p>' : ''}
+        ${paid && B.mode === 'stripe' ? '<div class="row" style="margin-top:16px"><button class="btn" id="bPortal">Manage subscription, payment method &amp; invoices</button></div>' : ''}
         ${B.mode === 'dev' ? '<p class="note warn small" style="margin-top:14px">Development billing mode: no payment is taken. Set the STRIPE_* keys before going live.</p>' : ''}</div>
-      <div class="card pad"><h3>Team seats</h3><p class="small muted">Add seats to invite more responders. You can’t go below the ${B.seatsUsed} seats in use.</p>
-        <div class="row" style="margin-top:10px"><button class="btn" id="sMinus" aria-label="Fewer seats">−</button><input class="in bignum" id="sN" type="number" min="${B.seatsUsed}" max="500" value="${s.seats}" style="width:120px"><button class="btn" id="sPlus" aria-label="More seats">+</button></div>
-        <div class="err" id="sErr" role="alert"></div><button class="btn pri" id="sSave" style="margin-top:12px">Update seats</button></div></div>
+      <div class="card pad"><h3>Team seats</h3><p class="small muted">${paid ? `Add seats to invite more responders. You can’t go below ${Math.max(B.minSeats, B.seatsUsed)} seats.` : `Your trial includes ${s.seats} seats. Choose how many you need when you subscribe.`}</p>
+        ${paid ? `<div class="row" style="margin-top:10px"><button class="btn" id="sMinus" aria-label="Fewer seats">−</button><input class="in bignum" id="sN" type="number" min="${minSeats}" max="500" value="${s.seats}" style="width:120px"><button class="btn" id="sPlus" aria-label="More seats">+</button></div>
+        <div class="err" id="sErr" role="alert"></div><button class="btn pri" id="sSave" style="margin-top:12px">Update seats</button><p class="small muted" style="margin-top:8px">Changes are prorated on your next invoice.</p>` : ''}</div></div>
       <div class="card pad danger-zone" style="margin-top:18px"><h3>Close account</h3>
         <p class="small muted">Permanently deletes ${esc(ME.org.name)}: all tickets and photos, team members, QR settings and the activity log. Your help page and QR codes stop working. Backup copies are removed automatically within 14 days. This can’t be undone.</p>
         <button class="btn danger" id="bClose">Close account and delete all data…</button></div>`;
@@ -409,10 +423,24 @@ const Billing = {
         } catch (err) { $('#clErr').textContent = err.message; } });
     });
     const n = $('#sN');
-    $('#sMinus').addEventListener('click', () => { n.value = Math.max(B.seatsUsed, +n.value - 1); });
-    $('#sPlus').addEventListener('click', () => { n.value = Math.min(500, +n.value + 1); });
-    $('#sSave').addEventListener('click', async () => { try { await call('billing/seats', { method: 'POST', body: { seats: +n.value } }); toast('Seats updated'); ME = await api('auth/me'); banner(); this.open(); } catch (e) { $('#sErr').textContent = e.message; } });
-    $('#bStart')?.addEventListener('click', async () => { try { const r = await call('billing/checkout', { method: 'POST', body: { seats: +n.value } }); if (r.url && r.url.startsWith('https://checkout.stripe.com/')) location.href = r.url; else { toast('Subscription active'); ME = await api('auth/me'); banner(); this.open(); } } catch (e) { toast(e.message); } });
+    if (n) {
+      $('#sMinus').addEventListener('click', () => { n.value = Math.max(minSeats, +n.value - 1); });
+      $('#sPlus').addEventListener('click', () => { n.value = Math.min(500, +n.value + 1); });
+      $('#sSave').addEventListener('click', async () => { try { await call('billing/seats', { method: 'POST', body: { seats: +n.value } }); toast('Seats updated'); ME = await api('auth/me'); banner(); this.open(); } catch (e) { $('#sErr').textContent = e.message; } });
+    }
+    const ps = $('#pSeats');
+    const total = () => { if (!ps) return; const k = Math.max(minSeats, Math.min(500, Math.floor(+ps.value) || minSeats)), per = P[plan].perSeat;
+      $('#pTotal').innerHTML = plan === 'year' ? `<b>$${(k * per * 12).toLocaleString()}</b> per year <span class="muted">(${k} seats × $${per} × 12 months)</span>` : `<b>$${(k * per).toLocaleString()}</b> per month <span class="muted">(${k} seats × $${per})</span>`; };
+    if (ps) {
+      $$('[data-plan]').forEach(b => b.addEventListener('click', () => { plan = b.dataset.plan; store.set('ihq.plan', plan);
+        $$('[data-plan]').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); }); total(); }));
+      $('#pMinus').addEventListener('click', () => { ps.value = Math.max(minSeats, +ps.value - 1); total(); });
+      $('#pPlus').addEventListener('click', () => { ps.value = Math.min(500, +ps.value + 1); total(); });
+      ps.addEventListener('input', total); total();
+    }
+    $('#bStart')?.addEventListener('click', async () => { const b = $('#bStart'); b.disabled = true;
+      try { const r = await call('billing/checkout', { method: 'POST', body: { seats: Math.max(minSeats, Math.floor(+ps.value) || minSeats), interval: plan } });
+        if (r.url && r.url.startsWith('https://checkout.stripe.com/')) location.href = r.url; else { toast('Subscription active'); ME = await api('auth/me'); banner(); this.open(); } } catch (e) { toast(e.message); b.disabled = false; } });
     $('#bPortal')?.addEventListener('click', async () => { try { const r = await call('billing/portal', { method: 'POST', body: {} }); if (r.url?.startsWith('https://billing.stripe.com/')) location.href = r.url; } catch (e) { toast(e.message); } });
   },
 };

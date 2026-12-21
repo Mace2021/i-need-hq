@@ -110,7 +110,7 @@ const MAX_CUSTOM_CATS = 30;
 function orgSummary(org) {
   const s = org.subscription;
   return { id: org.id, name: org.name, slug: org.slug, code: org.code, categories: org.categories, custom: Object.keys(org.customCats || {}), active: billing.isActive(org),
-    subscription: { status: s.status, plan: s.plan, seats: s.seats, trialEndsAt: s.trialEndsAt, currentPeriodEnd: s.currentPeriodEnd }, seatsUsed: seatsUsed(org) };
+    subscription: { status: s.status, plan: s.plan, seats: s.seats, trialEndsAt: s.trialEndsAt, currentPeriodEnd: s.currentPeriodEnd, interval: s.interval || null }, seatsUsed: seatsUsed(org) };
 }
 async function notifyWebhook(org, text) {
   if (!config.WEBHOOK_URL) return;
@@ -704,11 +704,14 @@ function housekeeping() {
 housekeeping(); setInterval(housekeeping, 6 * 3600e3).unref();
 
 // ======================= BILLING (owner only) — one subscription per host =======================
-const stripeReady = () => !!(config.STRIPE_SECRET_KEY && config.STRIPE_PRICE_ID);
-app.get('/api/billing', auth, role('owner'), (req, res) => res.json({ ...orgSummary(req.org), mode: config.BILLING_MODE, stripeReady: stripeReady() }));
+const stripeReady = () => !!(config.STRIPE_SECRET_KEY && (config.STRIPE_PRICE_MONTHLY || config.STRIPE_PRICE_YEARLY) && config.STRIPE_WEBHOOK_SECRET);
+app.get('/api/billing', auth, role('owner'), (req, res) => res.json({ ...orgSummary(req.org), mode: config.BILLING_MODE, stripeReady: stripeReady(), minSeats: config.MIN_SEATS,
+  interval: req.org.subscription.interval || null,
+  prices: { month: { perSeat: config.PRICE_MONTHLY_USD, available: config.BILLING_MODE !== 'stripe' || !!config.STRIPE_PRICE_MONTHLY },
+            year: { perSeat: config.PRICE_YEARLY_USD, available: config.BILLING_MODE !== 'stripe' || !!config.STRIPE_PRICE_YEARLY } } }));
 app.post('/api/billing/seats', auth, role('owner'), ah(async (req, res) => {
-  const seats = Math.floor(+req.body.seats);
-  if (!(seats >= 1 && seats <= config.MAX_SEATS)) return fail(res, 400, `Choose between 1 and ${config.MAX_SEATS} seats.`);
+  const seats = Math.floor(+req.body.seats), min = req.org.subscription.plan === 'paid' ? config.MIN_SEATS : 1;
+  if (!(seats >= min && seats <= config.MAX_SEATS)) return fail(res, 400, `Choose between ${min} and ${config.MAX_SEATS} seats.`);
   if (seats < seatsUsed(req.org)) return fail(res, 400, `You have ${seatsUsed(req.org)} members. Remove or disable members before going below that.`);
   if (config.BILLING_MODE !== 'dev' && req.org.subscription.status === 'trialing') return fail(res, 400, 'Start your subscription first; trials include ' + config.TRIAL_SEATS + ' seats.');
   await billing.setSeats(req.org, seats);
@@ -718,11 +721,14 @@ app.post('/api/billing/seats', auth, role('owner'), ah(async (req, res) => {
 app.post('/api/billing/checkout', auth, role('owner'), ah(async (req, res) => {
   if (config.BILLING_MODE !== 'stripe') {
     // local/dev: simulate a paid subscription so the whole product can be tested end to end
-    store.tx(() => { Object.assign(req.org.subscription, { status: 'active', plan: 'paid', seats: Math.max(req.org.subscription.seats, seatsUsed(req.org)), currentPeriodEnd: new Date(Date.now() + 30 * 864e5).toISOString() }); audit(req, 'billing.dev_activate'); });
+    store.tx(() => { Object.assign(req.org.subscription, { status: 'active', plan: 'paid', interval: req.body.interval === 'year' ? 'year' : 'month', seats: Math.max(config.MIN_SEATS, Math.floor(+req.body.seats) || 0, seatsUsed(req.org)), currentPeriodEnd: new Date(Date.now() + 30 * 864e5).toISOString() }); audit(req, 'billing.dev_activate'); });
     return res.json({ ok: true, dev: true });
   }
   if (!stripeReady()) return fail(res, 503, 'Online payment isn’t switched on yet. Your trial keeps working; contact I Need HQ support to extend it.');
-  res.json({ url: await billing.checkoutUrl(req.org, req.user, Math.max(seatsUsed(req.org), Math.floor(+req.body.seats) || 1)) });
+  const interval = req.body.interval === 'year' ? 'year' : 'month';
+  const seats = Math.min(config.MAX_SEATS, Math.max(config.MIN_SEATS, seatsUsed(req.org), Math.floor(+req.body.seats) || 1));
+  store.tx(() => audit(req, 'billing.checkout_started', '', `${seats} seats, billed ${interval}ly`));
+  res.json({ url: await billing.checkoutUrl(req.org, req.user, seats, interval) });
 }));
 app.post('/api/billing/portal', auth, role('owner'), ah(async (req, res) => res.json({ url: await billing.portalUrl(req.org) })));
 
