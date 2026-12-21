@@ -1,5 +1,5 @@
 'use strict';
-// Email: requester updates at all 3 steps, team alerts, invites, password resets, security notices.
+// Email: requester updates when received and when done (progress is on the tracking page), team alerts, invites, password resets, security notices.
 const nodemailer = require('nodemailer');
 const { config, CATEGORIES } = require('./config');
 
@@ -24,7 +24,7 @@ function ticketEmail(t, org, ev, { trackUrl, watcher } = {}) {
   const map = {
     created: { step: 1, subject: `[${t.id}] We got your request: ${t.sub}`, title: watcher ? 'You’re following this request' : 'We got your request',
       lines: [hi, watcher ? `You’ll get updates on ${t.id} (${where}).` : `Thanks for reporting this to ${org.name}. Your ticket number is ${t.id}.`,
-        `Issue: ${cat} › ${t.sub} · Location: ${t.location} · Started: ${t.started} · Urgency: ${t.urgency}`, 'We’ll email you when someone starts working on it.'] },
+        `Issue: ${cat} › ${t.sub} · Location: ${t.location} · Started: ${t.started} · Urgency: ${t.urgency}`, 'We’ll email you again when it’s resolved. To see when someone starts on it, use the tracking link below.'] },
     started: { step: 2, color: '#F07B2D', subject: `[${t.id}] Someone is on it: ${t.sub}`, title: 'Someone is working on it',
       lines: [hi, `${t.assigneeName || 'A team member'} has started working on ${t.id} (${where}).`, 'We’ll email you again when it’s resolved.'] },
     completed: { step: 3, color: '#1E9E62', subject: `[${t.id}] Resolved: ${t.sub}`, title: 'Your request is resolved',
@@ -55,7 +55,7 @@ function hostAlertEmail(t, org, { portalUrl }) {
 function helpLinkEmail(org, { link, code, note, helpUrl, sender }) {
   const lines = [`${org.name} uses I Need HQ for reporting problems: a broken printer, a leak, a light that’s out, anything that needs fixing.`,
     ...(note ? [note] : []),
-    `Save this link (or add it to your phone’s home screen). Tap the I Need HQ button, say what’s wrong, and the right team gets it. You’ll get an email when it’s received, started and done.`,
+    `Save this link (or add it to your phone’s home screen). Tap the I Need HQ button, say what’s wrong, and the right team gets it. You’ll get an email when it’s received and when it’s done.`,
     `Help code: ${code}. You can also scan the QR signs around the building, or go to ${new URL(link).host} and enter this code.`,
     `New to it? A 1-minute guide: ${helpUrl}`];
   return { subject: oneLine(`How to report a problem at ${org.name}`), text: [...lines, `Your link: ${link}`, `— ${sender}, ${org.name}`].join('\n\n'),

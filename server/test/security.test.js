@@ -82,14 +82,14 @@ test('portal, QR and team endpoints require sign-in; CSRF token required for cha
   assert.equal((await A.c('GET', '/api/qr?loc=Office%20%2322')).s, 200);
 });
 
-test('full ticket flow sends the requester an email at all 3 steps; tracking needs the secret code', async () => {
+test('full ticket flow emails the requester when received and when done (not when started); tracking needs the secret code', async () => {
   const r = await ticket(A.org.slug, A.org.id, { sub: 'Email' }); const { id, trackCode } = r.b;
   assert.equal((await A.c('POST', `/api/tickets/${id}/complete`, {})).s, 409, 'cannot finish before starting');
   assert.equal((await A.c('POST', `/api/tickets/${id}/start`, {})).b.status, 'progress');
   assert.equal((await A.c('POST', `/api/tickets/${id}/complete`, { resolution: 'Fixed' })).b.status, 'complete');
   await drainMail();
   const steps = store.d.outbox.filter(m => m.ticket === id && m.to.includes('req@example.com')).map(m => m.event);
-  assert.deepEqual(steps, ['created', 'started', 'completed']);
+  assert.deepEqual(steps, ['created', 'completed']);
   const pub = client();
   assert.equal((await pub('POST', '/api/public/track', { code: 'AAAA-BBBB-CCCC' })).s, 404);
   const tr = await pub('POST', '/api/public/track', { code: trackCode });
@@ -185,8 +185,8 @@ test('email queue: every requester update carries the private tracking link; por
   await A.c('POST', `/api/tickets/${id}/start`, {}); await A.c('POST', `/api/tickets/${id}/complete`, { resolution: 'Reinstalled' });
   await drainMail();
   const mine = mailer.sent.filter(m => m.to.includes('req@example.com') && m.subject.includes(id));
-  assert.equal(mine.length, 3);
-  assert.ok(mine.every(m => m.text.includes('/track#' + trackCode)), 'all 3 emails link to tracking');
+  assert.equal(mine.length, 2);
+  assert.ok(mine.every(m => m.text.includes('/track#' + trackCode)), 'both emails link to tracking');
   const list = await A.c('GET', '/api/tickets');
   assert.ok(list.b.outbox.every(m => m.text === undefined && m.html === undefined), 'no bodies in portal');
   assert.ok(list.b.tickets.every(t => t.trackCode === undefined), 'no tracking codes in portal');

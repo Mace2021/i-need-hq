@@ -10,7 +10,7 @@ Pitch it as **"the front door for every request in a building"**, not as "anothe
 
 | Question | Answer |
 |---|---|
-| Can it be built? | Yes. The MVP is done (requester flow, 3-tab portal, ticket-number moves, 3 emails, QR codes). |
+| Can it be built? | Yes. The MVP is done (requester flow, 3-tab portal, ticket-number moves, received + done emails, QR codes). |
 | Is there a market? | Yes. Help-desk/ticketing and facility software each grow roughly 9–11% a year (see §2). |
 | Standalone or integrated? | **Both. Ship standalone first, then make integrations the moat.** (§4) |
 | Biggest risk | Being seen as "a form with a status page". Mitigate with QR/kiosk, voice and AI routing, SLA analytics, and integrations. |
@@ -74,7 +74,7 @@ Pitch it as **"the front door for every request in a building"**, not as "anothe
 - Requester tracking page with a 3-step progress bar, timeline and **1–5★ rating**
 - Response portal: **New / In progress / Complete** tabs sorted automatically by urgency and age
 - **Start solving / Done ask for the ticket number** (also one-click from each card), with clear errors (e.g. can't finish before starting)
-- **Email at all 3 steps** (HTML + text, followers included), outbox view, activity log
+- **Email when received and when done** (in progress shows on the tracking page; HTML + text, followers included), outbox view, activity log
 - SLA countdowns and "past target" alerts, stats (waiting, solving, done today, avg fix time, satisfaction), category chart, internal notes, search and filters, CSV export
 - Team PIN, rate limiting, attachments stored as files, Slack/Teams/Zapier webhook
 

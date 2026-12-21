@@ -3,7 +3,7 @@
 [![Security tests](https://github.com/Mace2021/i-need-hq/actions/workflows/security.yml/badge.svg)](https://github.com/Mace2021/i-need-hq/actions/workflows/security.yml)
 
 **One button to get help, for any team in any industry.**
-Hosts (organizations) subscribe once, add team members as seats, and assign each member categories (Tech, Building…). Requesters scan a QR code, tap one button, type or speak the problem (speech becomes text), and get an email at every step: **Received → In progress → Complete**.
+Hosts (organizations) subscribe once, add team members as seats, and assign each member categories (Tech, Building…). Requesters scan a QR code, tap one button, type or speak the problem (speech becomes text), and get an email when it’s **Received** and when it’s **Complete** (**In progress** shows on their tracking page).
 
 ```
 INeed/

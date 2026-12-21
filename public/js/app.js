@@ -224,7 +224,7 @@ const Portal = {
   },
   ask(to, prefill = '') {
     const st = to === 'progress';
-    modal(`<div class="mh"><div><h2>${st ? '▶ Start solving' : '✓ Mark as done'}</h2><div class="muted small">${st ? 'Moves the ticket to In progress and emails the requester.' : 'Moves the ticket to Complete and emails the requester.'}</div></div><button class="x" data-close aria-label="Close">×</button></div>
+    modal(`<div class="mh"><div><h2>${st ? '▶ Start solving' : '✓ Mark as done'}</h2><div class="muted small">${st ? 'Moves the ticket to In progress. The requester sees it on their tracking page.' : 'Moves the ticket to Complete and emails the requester.'}</div></div><button class="x" data-close aria-label="Close">×</button></div>
       <div class="mb"><label class="f" for="mNum">Ticket number</label><input class="in bignum" id="mNum" placeholder="IN-1001" value="${esc(prefill)}" autocomplete="off">
       ${st ? '' : '<label class="f" for="mRes">What was done? <span class="muted">(included in the email)</span></label><textarea class="in" id="mRes" maxlength="1000" style="min-height:80px"></textarea>'}
       <div class="err" id="mErr" role="alert"></div><div id="mPrev" class="small muted" style="margin-top:6px"></div></div>

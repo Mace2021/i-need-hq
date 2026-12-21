@@ -485,9 +485,10 @@ function move(to) {
       audit(req, to === 'progress' ? 'ticket.started' : 'ticket.completed', t.id, resolution);
     });
     const ev = to === 'progress' ? 'started' : 'completed';
-    // every update email carries the requester's own private tracking link
-    if (t.email) queueMail(t.email, ticketEmail(t, req.org, ev, { trackUrl: t.trackCode ? `${config.APP_URL}/track#${t.trackCode}` : `${config.APP_URL}/track` }), { orgId: req.org.id, ticket: t.id, event: ev });
-    for (const w of t.watchers) queueMail(w.email, ticketEmail(t, req.org, ev, { watcher: true, trackUrl: w.trackCode ? `${config.APP_URL}/track#${w.trackCode}` : undefined }), { orgId: req.org.id, ticket: t.id, event: ev });
+    // Requesters (and followers) are emailed when it's received and when it's done; "in progress" shows on the tracking page only, to save email volume.
+    // Every update email carries the requester's own private tracking link.
+    if (ev === 'completed' && t.email) queueMail(t.email, ticketEmail(t, req.org, ev, { trackUrl: t.trackCode ? `${config.APP_URL}/track#${t.trackCode}` : `${config.APP_URL}/track` }), { orgId: req.org.id, ticket: t.id, event: ev });
+    if (ev === 'completed') for (const w of t.watchers) queueMail(w.email, ticketEmail(t, req.org, ev, { watcher: true, trackUrl: w.trackCode ? `${config.APP_URL}/track#${w.trackCode}` : undefined }), { orgId: req.org.id, ticket: t.id, event: ev });
     notifyWebhook(req.org, `${to === 'progress' ? '🛠' : '✅'} ${t.id} ${ev} by ${by}`);
     res.json(teamTicket(t));
   });
