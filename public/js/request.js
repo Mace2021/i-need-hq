@@ -143,6 +143,7 @@ const W = {
       const r = await api(`public/org/${slug}/tickets`, { method: 'POST', body });
       Done.show({ ...r, email: d.email });
     } catch (e) {
+      if (e.status === 402 || e.status === 404) { btn.disabled = false; btn.textContent = 'Submit ticket ✓'; Closed.show(undefined, 'Your report wasn’t sent: this organization can’t take reports right now. Please contact them another way.'); return; }
       $('#ferr').textContent = e.message; btn.disabled = false; btn.textContent = 'Submit ticket ✓';
       Pow.start('ticket:' + ORG.id); // fresh challenge for the retry
     }
@@ -329,7 +330,7 @@ const Scan = {
       $('#orgErr').textContent = '';
       const box = $('#scanBox'); box.hidden = false;
       box.innerHTML = `<div class="scanok">✓ <b>${esc(ORG.name)}</b>${r.loc ? ` · 📍 ${esc(r.loc)}` : ''}</div>`;
-      setTimeout(() => { if (!ORG.active) { closeModal(); show('v-closed'); } else closeModal(); }, 700);
+      setTimeout(() => { closeModal(); if (!ORG.active) Closed.show(); }, 700);
     } catch (e) { this.handling = false; this.msg(e.message || 'Couldn’t find that organization. Try again.', true); }
   },
   stop(clear) {
@@ -340,6 +341,26 @@ const Scan = {
     if (clear) { const box = $('#scanBox'); if (box) { box.hidden = true; box.innerHTML = ''; } }
   },
 };
+
+/* ---------------- unavailable organization: say so, forget it, back to the button in 2 seconds ---------------- */
+const Closed = {
+  timer: 0, tick: 0,
+  show(title = 'This help page is unavailable', msg = 'Please contact your organization another way for now.') {
+    $('#closedTitle').textContent = title; $('#closedMsg').textContent = msg;
+    // forget this organization so the next tap asks for a help code or QR scan
+    store.del('ihq.org'); ORG = null; slug = ''; CATS = {}; $('#orgName').textContent = ''; document.title = 'I Need HQ — Get help';
+    for (const k of ['org', 'loc', 'cat', 'topic']) params.delete(k);
+    if (location.pathname !== '/' || location.search.replace(/[?&]kiosk=1/, '')) history.replaceState(null, '', kiosk ? '/?kiosk=1' : '/');
+    if (Mic.on) Mic.stop(); Scan.stop(true); closeModal();
+    show('v-closed');
+    let n = 2; const count = () => { $('#closedCount').textContent = n > 0 ? `Going back to the I Need HQ button in ${n}…` : ''; };
+    clearInterval(this.tick); clearTimeout(this.timer); count();
+    this.tick = setInterval(() => { n--; count(); }, 1000);
+    this.timer = setTimeout(() => this.home(), 2000);
+  },
+  home() { clearInterval(this.tick); clearTimeout(this.timer); $('#closedCount').textContent = ''; Org.chip(); show('v-home'); },
+};
+$('#closedHome').addEventListener('click', () => Closed.home());
 
 /* ---------------- organization: from the QR/link, a remembered choice, or a help code ---------------- */
 const Org = {
@@ -375,7 +396,7 @@ const Org = {
         const code = $('#orgCode').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
         if (code.length !== 6) { $('#orgErr').textContent = 'Help codes have 6 letters and numbers.'; return; }
         $('#orgGo').disabled = true;
-        try { const r = await api('public/code/' + code); if (await this.load(r.slug)) { if (!ORG.active) { closeModal(); show('v-closed'); return; } closeModal(); } }
+        try { const r = await api('public/code/' + code); if (await this.load(r.slug)) { closeModal(); if (!ORG.active) { Closed.show(); return; } } }
         catch (err) { $('#orgErr').textContent = err.message; }
         finally { const b = $('#orgGo'); if (b) b.disabled = false; }
       });
@@ -397,10 +418,10 @@ const Org = {
   if (!slug && fromCode.length === 6) { try { slug = (await api('public/code/' + fromCode)).slug; } catch {} }
   if (!slug && !kiosk) slug = store.get('ihq.org', {}).slug || '';
   if (slug && !(await Org.load(slug))) {
-    if (location.pathname.startsWith('/r/')) { $('#closedTitle').textContent = 'Help page not found'; $('#closedMsg').textContent = 'Check the link or QR code and try again.'; show('v-closed'); return; }
+    if (location.pathname.startsWith('/r/') || fromCode) { Closed.show('Help page not found', 'Check the link, help code or QR code and try again.'); return; }
     store.del('ihq.org'); slug = '';
   }
-  if (ORG && !ORG.active) { show('v-closed'); return; }
+  if (ORG && !ORG.active) { Closed.show(); return; }
   if (!ORG) Org.chip();
   show('v-home');
 })();
