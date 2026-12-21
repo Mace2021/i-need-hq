@@ -237,15 +237,23 @@ cat > /usr/local/bin/ihq-stripe <<'EOF3'
 set -e
 [ "$(id -u)" = 0 ] || { echo "Run with sudo."; exit 1; }
 echo "Stripe setup. Copy these from your Stripe dashboard (Developers > API keys / Webhooks; Product catalog > I Need HQ Team)."
-read -rsp "Secret key (sk_live_... or sk_test_..., hidden): " K; echo
+read -rsp "Secret key (sk_live_..., rk_live_..., or test key; hidden): " K; echo
 read -rsp "Webhook signing secret (whsec_..., hidden): " W; echo
 read -rp  "Monthly price ID (price_...): " PM
 read -rp  "Yearly price ID (price_..., Enter to skip): " PYR
-case "$K" in sk_live_*|sk_test_*|rk_live_*|rk_test_*) ;; *) echo "That doesn't look like a Stripe secret key."; exit 1;; esac
-case "$W" in whsec_*) ;; *) echo "The webhook signing secret starts with whsec_."; exit 1;; esac
-chk() { curl -fsS -4 -u "$K:" "https://api.stripe.com/v1/prices/$1" >/dev/null 2>&1; }
-chk "$PM" || { echo "Stripe didn't accept the key + monthly price ID together (key and price must be from the same mode: live or test)."; exit 1; }
-[ -z "$PYR" ] || chk "$PYR" || { echo "Stripe didn't accept the yearly price ID."; exit 1; }
+trim() { printf '%s' "$1" | tr -d '[:space:]'; }   # pasted values often carry spaces or line breaks
+K=$(trim "$K"); W=$(trim "$W"); PM=$(trim "$PM"); PYR=$(trim "$PYR")
+case "$K" in sk_live_*|sk_test_*|rk_live_*|rk_test_*) ;; *) echo "That isn't a Stripe secret key: it starts with \"${K:0:3}\" (${#K} characters). Copy the key that starts with sk_live_ or rk_live_."; exit 1;; esac
+case "$W" in whsec_*) ;; *) echo "The webhook signing secret should start with whsec_ (yours starts with \"${W:0:3}\")."; exit 1;; esac
+# Ask Stripe about each price and show its own reason if it says no (the reply never contains the key).
+chk() {
+  local out code; out=$(curl -sS -4 -w '\n%{http_code}' -u "$K:" "https://api.stripe.com/v1/prices/$1" 2>&1); code=${out##*$'\n'}; out=${out%$'\n'*}
+  [ "$code" = 200 ] && { echo "  ok: $1 ($(printf '%s' "$out" | python3 -c 'import sys,json; p=json.load(sys.stdin); r=p.get("recurring") or {}; print("%.2f %s per %s%s" % (p["unit_amount"]/100, p["currency"].upper(), r.get("interval","?"), "" if p.get("livemode") else ", TEST mode"))' 2>/dev/null))"; return 0; }
+  echo "  Stripe said ($code) about $1: $(printf '%s' "$out" | python3 -c 'import sys,json; print(json.load(sys.stdin)["error"]["message"])' 2>/dev/null || printf '%s' "$out" | head -c 300)"; return 1
+}
+echo "Checking with Stripe..."
+chk "$PM" || exit 1
+[ -z "$PYR" ] || chk "$PYR" || exit 1
 IHQ_K="$K" IHQ_W="$W" IHQ_PM="$PM" IHQ_PY="$PYR" python3 -c '
 import os
 q = lambda v: "\"" + v.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
