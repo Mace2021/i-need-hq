@@ -18,7 +18,7 @@ ${button ? `<p style="margin:22px 0 6px"><a href="${esc(button.href)}" style="ba
 }
 
 function ticketEmail(t, org, ev, { trackUrl, watcher } = {}) {
-  const cat = CATEGORIES[t.category]?.label || 'Request';
+  const cat = t.categoryLabel || CATEGORIES[t.category]?.label || 'Request';
   const hi = watcher ? 'Hi,' : `Hi ${t.name},`;
   const where = `${t.sub} at ${t.location}`;
   const map = {

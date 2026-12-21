@@ -270,3 +270,5 @@ body.kiosk .sitefoot{display:none}
 .legal .toc{display:flex;flex-wrap:wrap;gap:6px 14px;margin:18px 0 6px;padding:12px 14px;background:#f3f6fd;border-radius:12px;font-size:14px}
 .legal .toc a{color:var(--blue);text-decoration:none}.legal .toc a:hover{text-decoration:underline}
 @media print{.sitefoot{display:none}}
+
+.linkbtn{all:unset;cursor:pointer;color:var(--mute);font-size:12px;padding:0 4px;border-radius:4px}.linkbtn:hover{color:var(--high)}.linkbtn:focus-visible{outline:2px solid var(--blue)}

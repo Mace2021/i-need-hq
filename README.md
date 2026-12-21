@@ -62,7 +62,7 @@ Requesters never need an account. They track tickets with a private 12-character
 ## How people reach a host
 - **QR code / link:** `/r/<host>?loc=Room 12` opens that host's button with the room filled in, and remembers the host on that phone.
 - **Help code:** on the home page, tapping **I Need** asks once for the host's 6-character code (shown in the Team app and printed on every QR poster).
-- **Custom categories on signs:** on the QR page, pre-select **Something else** and type your own category (e.g. *Elevator*, *Vending machine*). The sign shows it, scanners skip straight to describing the problem, and tickets read “Something else › Elevator”. Allowed: 2–40 letters, numbers, spaces and . , ' & ( ) / -.
+- **Custom categories:** add your own (e.g. *Kitchen*) under **Team → Help page categories → ＋ Add**, or on the QR page by choosing **Something else** and typing a name before **Generate codes**. A custom category appears on the help page, can be assigned to team members, and QR codes can open straight to it (scanners skip to describing the problem). Delete with ✕; old tickets keep their label. Up to 30 per host; names are 2–40 letters, numbers, spaces and . , ' & ( ) / -.
 - **Scan instead of typing:** the help-code box has a **Scan** button. It opens the camera (after the browser asks permission), reads the QR sign and fills in the code, plus the room and category printed on that sign. QR codes that point to other websites are ignored. Decoding happens on the phone (built-in reader where available, otherwise the bundled open-source jsQR, Apache-2.0, `public/vendor/`); nothing is recorded or uploaded.
 
 ## Activity log

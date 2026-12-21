@@ -104,9 +104,12 @@ function teamTicket(t) {
   rest.watchers = (t.watchers || []).map(w => ({ email: w.email }));
   return { ...rest, hasPhoto: !!attachments?.photo, hasAudio: !!attachments?.audio };
 }
+/** Built-in categories plus the host's own custom ones (e.g. "Kitchen"). */
+const catalog = org => ({ ...CATEGORIES, ...(org.customCats || {}) });
+const MAX_CUSTOM_CATS = 30;
 function orgSummary(org) {
   const s = org.subscription;
-  return { id: org.id, name: org.name, slug: org.slug, code: org.code, categories: org.categories, active: billing.isActive(org),
+  return { id: org.id, name: org.name, slug: org.slug, code: org.code, categories: org.categories, custom: Object.keys(org.customCats || {}), active: billing.isActive(org),
     subscription: { status: s.status, plan: s.plan, seats: s.seats, trialEndsAt: s.trialEndsAt, currentPeriodEnd: s.currentPeriodEnd }, seatsUsed: seatsUsed(org) };
 }
 async function notifyWebhook(org, text) {
@@ -209,7 +212,7 @@ app.get('/api/auth/me', (req, res) => {
   if (!req.user) return res.json({ user: null });
   const u = req.user;
   res.json({ user: { id: u.id, name: u.name, email: u.email, role: u.role, categories: u.categories, mfa: !!u.mfa?.enabled },
-    org: orgSummary(req.org), csrf: req.session.csrf, catalog: CATEGORIES, billingMode: config.BILLING_MODE, emailLive: mailer.configured, mfaRequired: config.REQUIRE_MFA_FOR_ADMINS && isStaff(u) });
+    org: orgSummary(req.org), csrf: req.session.csrf, catalog: catalog(req.org), billingMode: config.BILLING_MODE, emailLive: mailer.configured, mfaRequired: config.REQUIRE_MFA_FOR_ADMINS && isStaff(u) });
 });
 
 app.post('/api/auth/signup', S.limit('signup', 5, 3600e3), humanCheck(() => 'signup'), ah(async (req, res) => {
@@ -379,19 +382,19 @@ app.get('/api/public/code/:code', S.limit('code', 20, 10 * 60e3), (req, res) => 
 app.get('/api/public/org/:slug', S.limit('org', 120, 60e3), (req, res) => {
   const org = orgBySlug(req.params.slug); if (!org) return fail(res, 404, 'This help page doesn’t exist.');
   res.json({ id: org.id, name: org.name, slug: org.slug, code: org.code, active: billing.isActive(org),
-    categories: org.categories.filter(k => CATEGORIES[k]).map(k => ({ key: k, label: CATEGORIES[k].label, subs: CATEGORIES[k].subs })) });
+    categories: org.categories.filter(k => catalog(org)[k]).map(k => ({ key: k, label: catalog(org)[k].label, subs: catalog(org)[k].subs, custom: !CATEGORIES[k] })) });
 });
 
 app.post('/api/public/org/:slug/tickets', S.limit('ticket-ip', 30, 10 * 60e3), S.limit('ticket-org', 300, 3600e3, req => req.params.slug),
   (req, res, next) => { const org = orgBySlug(req.params.slug); if (!org) return fail(res, 404, 'Not found'); if (!billing.isActive(org)) return fail(res, 402, 'This help page is temporarily unavailable.'); req.org = org; next(); },
   humanCheck(req => 'ticket:' + req.org.id), ah(async (req, res) => {
   const b = req.body, org = req.org;
-  const category = org.categories.includes(b.category) && CATEGORIES[b.category] ? b.category : null;
+  const CAT = catalog(org), category = org.categories.includes(b.category) && CAT[b.category] ? b.category : null;
   if (!category) return fail(res, 400, 'Pick a category.');
   // "Something else" also takes a custom topic printed on the host's QR sign (e.g. "Elevator")
-  const sub = CATEGORIES[category].subs.includes(b.sub) ? b.sub : (category === 'other' ? customTopic(b.sub) : null); if (!sub) return fail(res, 400, 'Pick an issue type.');
+  const sub = CAT[category].subs.includes(b.sub) ? b.sub : (category === 'other' ? customTopic(b.sub) : null); if (!sub) return fail(res, 400, 'Pick an issue type.');
   const t = { name: clean(b.name, 80), email: normEmail(b.email), phone: clean(b.phone, 30).replace(/[^\d+()\-.\s]/g, ''),
-    category, sub, method: b.method === 'record' ? 'record' : 'type', description: clean(b.description, 3000), transcript: clean(b.transcript, 3000),
+    category, categoryLabel: CAT[category].label, sub, method: b.method === 'record' ? 'record' : 'type', description: clean(b.description, 3000), transcript: clean(b.transcript, 3000),
     location: clean(b.location, 120), started: WHEN.includes(b.started) ? b.started : 'Just now', urgency: SLA_HOURS[b.urgency] ? b.urgency : 'medium' };
   if (t.name.length < 2) return fail(res, 400, 'Enter your name.');
   if (!emailOk(t.email)) return fail(res, 400, 'Enter a valid email.');
@@ -415,7 +418,7 @@ app.post('/api/public/org/:slug/tickets', S.limit('ticket-ip', 30, 10 * 60e3), S
   queueMail(t.email, ticketEmail(ticket, org, 'created', { trackUrl }), { orgId: org.id, ticket: ticket.id, event: 'created' });
   // alert only the team members assigned to this category
   const team = db().users.filter(u => u.orgId === org.id && u.status === 'active' && (isStaff(u) && u.role === 'owner' ? true : u.categories.includes('*') || u.categories.includes(category)));
-  if (team.length) queueMail(team.map(u => u.email), simpleEmail(`[${ticket.id}] New ${t.urgency} ticket: ${sub}`, [`${CATEGORIES[category].label} › ${sub} at ${t.location}. Urgency: ${t.urgency}.`], { href: `${config.APP_URL}/app#portal`, label: 'Open the portal' }), { orgId: org.id, ticket: ticket.id, event: 'team-alert' });
+  if (team.length) queueMail(team.map(u => u.email), simpleEmail(`[${ticket.id}] New ${t.urgency} ticket: ${sub}`, [`${CAT[category].label} › ${sub} at ${t.location}. Urgency: ${t.urgency}.`], { href: `${config.APP_URL}/app#portal`, label: 'Open the portal' }), { orgId: org.id, ticket: ticket.id, event: 'team-alert' });
   notifyWebhook(org, `🆕 ${ticket.id} ${sub} @ ${t.location} [${t.urgency}]`);
   res.status(201).json({ id: ticket.id, trackCode: code });
 }));
@@ -560,9 +563,34 @@ app.delete('/api/team/:id', auth, role('owner', 'admin'), (req, res) => {
   res.json({ ok: true });
 });
 app.patch('/api/org', auth, role('owner', 'admin'), (req, res) => {
-  const name = clean(req.body.name, 80), cats = [].concat(req.body.categories || []).filter(k => CATEGORIES[k]);
+  const name = clean(req.body.name, 80), cats = [...new Set([].concat(req.body.categories || []).filter(k => catalog(req.org)[k]))];
   store.tx(() => { if (name.length >= 2) req.org.name = name; if (cats.length) req.org.categories = cats; audit(req, 'org.updated', '', `name=${req.org.name}; categories=${req.org.categories.join(',')}`); });
   res.json(orgSummary(req.org));
+});
+// Custom categories: hosts can add their own (e.g. "Kitchen"), shown on the help page and assignable to team members.
+app.post('/api/org/categories', auth, role('owner', 'admin'), (req, res) => {
+  const label = customTopic(req.body.label);
+  if (!label) return fail(res, 400, 'Category name: 2–40 letters, numbers, spaces and . , \' & ( ) / - only.');
+  const all = catalog(req.org), same = Object.keys(all).find(k => all[k].label.toLowerCase() === label.toLowerCase());
+  if (same) { if (!req.org.categories.includes(same)) store.tx(() => { req.org.categories.push(same); audit(req, 'category.enabled', same, all[same].label); });
+    return res.json({ key: same, org: orgSummary(req.org), catalog: catalog(req.org), existed: true }); }
+  if (Object.keys(req.org.customCats || {}).length >= MAX_CUSTOM_CATS) return fail(res, 400, `You can have up to ${MAX_CUSTOM_CATS} custom categories.`);
+  const base = 'c_' + (label.toLowerCase().normalize('NFKD').replace(/[^\w]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24) || 'cat');
+  let key = base; for (let i = 2; all[key]; i++) key = `${base}_${i}`;
+  store.tx(() => { req.org.customCats = { ...(req.org.customCats || {}), [key]: { label, subs: ['General'] } }; req.org.categories.push(key); audit(req, 'category.added', key, label); });
+  res.status(201).json({ key, org: orgSummary(req.org), catalog: catalog(req.org) });
+});
+app.delete('/api/org/categories/:key', auth, role('owner', 'admin'), (req, res) => {
+  const key = String(req.params.key), c = (req.org.customCats || {})[key];
+  if (!c) return fail(res, 404, 'Only custom categories can be deleted. Built-in ones can be switched off instead.');
+  if (req.org.categories.filter(k => k !== key).length === 0) return fail(res, 400, 'Keep at least one category on.');
+  store.tx(d => {
+    const { [key]: _, ...rest } = req.org.customCats; req.org.customCats = rest;
+    req.org.categories = req.org.categories.filter(k => k !== key);
+    for (const u of d.users) if (u.orgId === req.org.id && u.categories.includes(key)) { u.categories = u.categories.filter(k => k !== key); }
+    audit(req, 'category.deleted', key, c.label);
+  });
+  res.json({ org: orgSummary(req.org), catalog: catalog(req.org) });
 });
 app.get('/api/audit', auth, role('owner', 'admin'), (req, res) => {
   const mine = db().audit.filter(a => a.orgId === req.org.id);

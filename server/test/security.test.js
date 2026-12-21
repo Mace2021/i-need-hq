@@ -262,3 +262,25 @@ test('privacy page and footer: contact + privacy link on every page', async () =
   for (const p of ['/', '/app', '/track']) { const h = await (await fetch(base + p)).text(); assert.match(h, /href="\/privacy"/, p); assert.match(h, /mailto:elvizbiz@gmail\.com/, p); }
   assert.match(await (await fetch(base + '/.well-known/security.txt')).text(), /Contact: mailto:elvizbiz@gmail\.com/);
 });
+
+test('custom categories: host adds "Kitchen", it shows on the help page, takes tickets, can be assigned and deleted', async () => {
+  const add = await A.c('POST', '/api/org/categories', { label: 'Kitchen' });
+  assert.equal(add.s, 201, JSON.stringify(add.b)); const key = add.b.key;
+  assert.match(key, /^c_kitchen/); assert.ok(add.b.org.categories.includes(key)); assert.equal(add.b.catalog[key].label, 'Kitchen');
+  assert.equal((await A.c('POST', '/api/org/categories', { label: 'kitchen' })).b.key, key, 'same name reuses the category');
+  assert.equal((await A.c('POST', '/api/org/categories', { label: '<script>' })).s, 400);
+  const pub = await client()('GET', `/api/public/org/${A.org.slug}`);
+  assert.ok(pub.b.categories.some(c => c.key === key && c.label === 'Kitchen' && c.custom), 'visible on the help page');
+  const q = await A.c('GET', `/api/qr?loc=Break+room&cat=${key}`); assert.match(q.b.url, new RegExp(`cat=${key}`));
+  const t = await ticket(A.org.slug, A.org.id, { category: key, sub: 'General', description: 'Fridge is leaking' });
+  assert.equal(t.s, 201, JSON.stringify(t.b));
+  const inv = await A.c('POST', '/api/team', { name: 'Kim Kitchen', email: 'kim@example.com', role: 'responder', categories: [key] });
+  assert.ok([201, 402, 400].includes(inv.s));
+  if (inv.s === 201) assert.deepEqual((await A.c('GET', '/api/team')).b.members.find(m => m.email === 'kim@example.com').categories, [key]);
+  assert.equal((await client()('POST', '/api/org/categories', { label: 'Nope' })).s, 401, 'signed-out users cannot add categories');
+  assert.equal((await A.c('DELETE', '/api/org/categories/tech', {})).s, 404, 'built-in categories cannot be deleted');
+  const del = await A.c('DELETE', `/api/org/categories/${key}`, {}); assert.equal(del.s, 200);
+  assert.ok(!del.b.org.categories.includes(key));
+  const list = (await A.c('GET', '/api/tickets')).b.tickets.find(x => x.id === t.b.id);
+  assert.equal(list.categoryLabel, 'Kitchen', 'old tickets keep their label');
+});

@@ -15,7 +15,7 @@ const W = {
     if (!ORG && !(await Org.pick())) return;
     const me = kiosk ? {} : store.get('ihq.me', {});
     this.d = { name: me.name || '', email: me.email || '', phone: me.phone || '', remember: !kiosk && me.remember !== false,
-      category: CATS[params.get('cat')] ? params.get('cat') : '', sub: params.get('cat') === 'other' ? topicOf(params.get('topic')) : '', spoke: false, description: '', photo: '',
+      category: CATS[params.get('cat')] ? params.get('cat') : '', sub: params.get('cat') === 'other' && topicOf(params.get('topic')) ? topicOf(params.get('topic')) : (CATS[params.get('cat')]?.subs.length === 1 ? CATS[params.get('cat')].subs[0] : ''), spoke: false, description: '', photo: '',
       location: params.get('loc') || '', started: 'Just now', urgency: 'medium' };
     this.step = this.d.name && emailOk(this.d.email) ? this.after() : 0;
     this.remembered = this.step > 0;
@@ -69,7 +69,8 @@ const W = {
   bind(s) {
     const d = this.d, b = $('#wizbody');
     if (s === 'contact') setTimeout(() => $('#fn').focus(), 50);
-    $$('[data-cat]', b).forEach(el => el.addEventListener('click', () => { if (d.category !== el.dataset.cat) d.sub = ''; d.category = el.dataset.cat; this.go(1); }));
+    $$('[data-cat]', b).forEach(el => el.addEventListener('click', () => { if (d.category !== el.dataset.cat) d.sub = ''; d.category = el.dataset.cat;
+      const subs = CATS[d.category].subs; if (subs.length === 1) { d.sub = subs[0]; this.go(2); } else this.go(1); }));   // one issue type → skip the question
     $$('[data-sub]', b).forEach(el => el.addEventListener('click', () => { d.sub = el.dataset.sub; this.go(1); }));
     $$('[data-when]', b).forEach(el => el.addEventListener('click', () => { d.location = $('#floc').value; d.started = el.dataset.when; this.render(); }));
     $$('[data-u]', b).forEach(el => el.addEventListener('click', () => { d.location = $('#floc').value; d.urgency = el.dataset.u; this.render(); }));
@@ -130,6 +131,7 @@ const W = {
     if (Mic.on) Mic.stop();
     let to = this.step + n;
     if (n > 0 && this.step === 0) to = this.after();
+    if (n < 0 && this.steps[this.step] === 'details' && CATS[this.d.category]?.subs.length === 1) to = 1;   // no issue-type question to go back to
     this.step = Math.max(0, Math.min(this.steps.length - 1, to)); this.render();
   },
   async submit() {
@@ -344,6 +346,7 @@ const Org = {
   async load(sl) {
     try { ORG = await api('public/org/' + encodeURIComponent(sl)); } catch { ORG = null; return false; }
     slug = ORG.slug; CATS = Object.fromEntries(ORG.categories.map(c => [c.key, c]));
+    for (const c of ORG.categories) if (!ICONS[c.key]) ICONS[c.key] = '🏷️';
     if (!kiosk) store.set('ihq.org', { slug: ORG.slug, name: ORG.name });
     document.title = `${ORG.name} · I Need HQ`; $('#orgName').textContent = ORG.name; this.chip();
     return true;

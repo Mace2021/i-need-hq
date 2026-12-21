@@ -3,6 +3,8 @@
 {
 let ME = null, CAT = {}, DB = null, pollT = null;
 const catLabel = k => k === '*' ? 'All categories' : (CAT[k]?.label || k);
+/** Load the host's category list (built-in + custom); custom ones get a tag icon. */
+function setCatalog(c) { CAT = c || {}; for (const k of Object.keys(CAT)) if (!ICONS[k]) ICONS[k] = '🏷️'; }
 const show = id => $$('.view').forEach(v => v.classList.toggle('on', v.id === id));
 const isStaff = () => ME && ['owner', 'admin'].includes(ME.user.role);
 const isOwner = () => ME?.user.role === 'owner';
@@ -113,7 +115,7 @@ function authView(kind, msg = '', extra = {}) {
 async function start() {
   try { ME = await api('auth/me'); } catch { ME = null; }
   if (!ME?.user) { ME = null; return authView(location.hash === '#signup' ? 'signup' : 'login'); }
-  CAT = ME.catalog;
+  setCatalog(ME.catalog);
   $('#orgName').textContent = ME.org.name;
   const items = [['portal', 'Response portal'], ['qr', 'QR codes'], ...(isStaff() ? [['team', 'Team']] : []), ...(isOwner() ? [['billing', 'Billing']] : []), ['security', 'Security'], ...(isStaff() ? [['activity', 'Activity']] : [])];
   $('#nav').innerHTML = items.map(([k, l]) => `<a href="#${k}" data-r="${k}">${l}</a>`).join('') + `<button id="signout">Sign out</button>`;
@@ -242,7 +244,7 @@ const Portal = {
     const t = DB.tickets.find(x => x.id === id); if (!t) return;
     const att = k => `/api/tickets/${encodeURIComponent(t.id)}/attachment/${k}`;
     modal(`<div class="mh"><div><div class="row"><h2>${esc(t.id)}</h2><span class="pill ${esc(t.status)}">${{ new: 'New', progress: 'In progress', complete: 'Complete' }[t.status]}</span><span class="pill ${esc(t.urgency)}">${URG[t.urgency].label}</span></div>
-      <div class="muted">${ICONS[t.category] || ''} ${esc(catLabel(t.category))} › ${esc(t.sub)}</div></div><button class="x" data-close aria-label="Close">×</button></div>
+      <div class="muted">${ICONS[t.category] || ''} ${esc(t.categoryLabel || catLabel(t.category))} › ${esc(t.sub)}</div></div><button class="x" data-close aria-label="Close">×</button></div>
       <div class="mb">${t.description ? `<p style="font-size:16px">${esc(t.description)}</p>` : ''}
         ${t.hasAudio ? `<audio controls preload="none" src="${att('audio')}" style="width:100%"></audio>` : ''}
         ${t.transcript ? `<p class="small muted">Transcript: “${esc(t.transcript)}”</p>` : ''}
@@ -277,9 +279,9 @@ const QR = {
       <div class="note" style="margin-top:12px">Your help code: <span class="helpcode">${esc(ME.org.code)}</span> &nbsp;·&nbsp; Your help page: <b>${esc(pub)}</b> <button class="btn sm" id="cpPub">Copy link</button></div>
       <label class="f" for="qrLocs">Locations, one per line</label><textarea class="in" id="qrLocs" maxlength="4000">${esc(store.get('ihq.qrlocs', 'Office #22\nConference Room B\n2nd Floor Restroom\nFront Lobby'))}</textarea>
       <label class="f" for="qrCat">Pre-select a category (optional)</label><select class="in" id="qrCat"><option value="">None</option>${ME.org.categories.map(k => `<option value="${esc(k)}" ${store.get('ihq.qrcat', '') === k ? 'selected' : ''}>${esc(catLabel(k))}</option>`).join('')}</select>
-      <div id="qrTopicBox" hidden><label class="f" for="qrTopic">Custom category <span class="muted">(shown on the sign and on tickets)</span></label>
-        <input class="in" id="qrTopic" maxlength="40" placeholder="e.g. Elevator, Vending machine, Parking lot" value="${esc(store.get('ihq.qrtopic', ''))}">
-        <div class="small muted">People who scan these codes skip the category questions and go straight to describing the problem. Tickets show as “Something else › <i>your text</i>”.</div></div>
+      <div id="qrTopicBox" hidden><label class="f" for="qrTopic">Custom category <span class="muted">(optional)</span></label>
+        <input class="in" id="qrTopic" maxlength="40" placeholder="e.g. Kitchen, Elevator, Parking lot">
+        <div class="small muted">Type a name and click <b>Generate codes</b>: it’s added as a new category on your help page (and under Team, so you can assign people to it), and these QR codes open straight to it. Leave empty to use “Something else”.</div></div>
       <div class="row" style="margin-top:14px"><button class="btn pri" id="qrGo">Generate codes</button><button class="btn" id="qrPrint">🖨 Print</button><button class="btn" id="kiosk">🖥 Copy lobby-tablet (kiosk) link</button></div></div>
       <div class="qrgrid" id="qrOut"></div>`;
     $('#cpPub').addEventListener('click', () => copy(pub));
@@ -292,11 +294,18 @@ const QR = {
   },
   async gen() {
     const locs = $('#qrLocs').value.split('\n').map(s => s.trim()).filter(Boolean).slice(0, 100), cat = $('#qrCat').value, out = $('#qrOut');
-    const topic = cat === 'other' ? $('#qrTopic').value.replace(/\s+/g, ' ').trim() : '';
-    if (topic && !TOPIC_OK.test(topic)) return toast('Custom category: 2–40 letters, numbers, spaces and . , \' & ( ) / - only.');
-    store.set('ihq.qrlocs', locs.join('\n')); store.set('ihq.qrcat', cat); if (cat === 'other') store.set('ihq.qrtopic', topic);
+    const custom = cat === 'other' ? $('#qrTopic').value.replace(/\s+/g, ' ').trim() : '';
+    if (locs.length) store.set('ihq.qrlocs', locs.join('\n'));
+    if (custom) {   // create (or reuse) a real category, then make the codes for it
+      if (!TOPIC_OK.test(custom)) return toast('Custom category: 2–40 letters, numbers, spaces and . , \' & ( ) / - only.');
+      try { const r = await call('org/categories', { method: 'POST', body: { label: custom } }); ME.org = r.org; setCatalog(r.catalog); store.set('ihq.qrcat', r.key);
+        toast(r.existed ? `Using your “${CAT[r.key].label}” category` : `Added “${custom}” to your help page categories`); } catch (e) { return toast(e.message); }
+      return this.open();   // redraw with the new category selected, then generate
+    }
+    if (!locs.length) return toast('Add at least one location (one per line).');
+    store.set('ihq.qrlocs', locs.join('\n')); store.set('ihq.qrcat', cat);
     out.innerHTML = '';
-    const label = topic || (cat ? catLabel(cat) : '');
+    const label = cat ? catLabel(cat) : '', topic = '';
     for (const l of locs) {
       try {
         const r = await call(`qr?loc=${encodeURIComponent(l)}&cat=${encodeURIComponent(cat)}&topic=${encodeURIComponent(topic)}`);
@@ -306,6 +315,7 @@ const QR = {
         out.appendChild(c);
       } catch (e) { toast(e.message); break; }
     }
+    if (out.children.length) { toast(`${out.children.length} QR code${out.children.length > 1 ? 's' : ''} ready${label ? ' for ' + label : ''}`); out.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
   },
 };
 async function copy(text) { try { await navigator.clipboard.writeText(text); toast('Copied'); } catch { toast(text); } }
@@ -322,8 +332,9 @@ const Team = {
         <div class="card pad"><h3>Seats</h3><div class="seatbar"><i style="width:${pct}%"></i></div><b>${T.seatsUsed} of ${T.seats} seats used</b>
           <p class="small muted">Every active or invited member (including the owner) uses one seat. ${isOwner() ? '<a href="#billing">Add seats under Billing</a>.' : 'Ask the owner for more seats.'}</p>
           <h3 style="margin-top:18px">Help page categories</h3><p class="small muted">Requesters only see the categories you turn on.</p>
-          <div class="catpick">${Object.keys(CAT).map(k => `<label><input type="checkbox" name="orgcat" value="${esc(k)}" ${ME.org.categories.includes(k) ? 'checked' : ''}> ${ICONS[k] || ''} ${esc(catLabel(k))}</label>`).join('')}</div>
-          <button class="btn sm" id="saveCats" style="margin-top:10px">Save categories</button></div>
+          <div class="catpick">${Object.keys(CAT).map(k => `<label><input type="checkbox" name="orgcat" value="${esc(k)}" ${ME.org.categories.includes(k) ? 'checked' : ''}> ${ICONS[k] || ''} ${esc(catLabel(k))}${(ME.org.custom || []).includes(k) ? ` <button type="button" class="linkbtn" data-delcat="${esc(k)}" aria-label="Delete ${esc(catLabel(k))}">✕</button>` : ''}</label>`).join('')}</div>
+          <button class="btn sm" id="saveCats" style="margin-top:10px">Save categories</button>
+          <form class="row" id="addCatF" style="margin-top:12px;gap:8px"><label class="sr" for="addCat">New custom category</label><input class="in" id="addCat" maxlength="40" placeholder="Add a custom category, e.g. Kitchen" style="flex:1;min-width:180px"><button class="btn sm">＋ Add</button></form></div>
         <form class="card pad" id="invForm" novalidate><h3>Invite a team member</h3>
           <label class="f" for="iN">Name</label><input class="in" id="iN" maxlength="80" required>
           <label class="f" for="iE">Email</label><input class="in" id="iE" type="email" maxlength="254" required>
@@ -337,6 +348,12 @@ const Team = {
           <td>${m.categories.map(c => `<span class="pill" style="margin:2px">${ICONS[c] || ''} ${esc(catLabel(c))}</span>`).join('')}</td>
           <td><span class="pill ${esc(m.status)}">${esc(m.status)}</span></td><td>${m.mfa ? '✅' : '—'}</td><td class="small">${m.lastLoginAt ? ago(m.lastLoginAt) : '—'}</td>
           <td>${m.status === 'invited' ? `<button class="btn sm" data-resend="${esc(m.id)}">Resend</button> ` : ''}${m.role !== 'owner' && m.id !== ME.user.id ? `<button class="btn sm" data-edit="${esc(m.id)}">Edit</button>` : ''}</td></tr>`).join('')}</tbody></table></div></div>`;
+    $('#addCatF').addEventListener('submit', async e => { e.preventDefault(); const label = $('#addCat').value.replace(/\s+/g, ' ').trim();
+      if (!TOPIC_OK.test(label)) return toast('Category name: 2–40 letters, numbers, spaces and . , \' & ( ) / - only.');
+      try { const r = await call('org/categories', { method: 'POST', body: { label } }); ME.org = r.org; setCatalog(r.catalog); toast(r.existed ? 'That category already exists, and it’s switched on' : `Added “${label}”`); this.open(); } catch (err) { toast(err.message); } });
+    $$('[data-delcat]').forEach(b => b.addEventListener('click', async e => { e.preventDefault(); const k = b.dataset.delcat;
+      if (!confirm(`Delete the “${catLabel(k)}” category? It disappears from your help page and team assignments. Existing tickets keep their label.`)) return;
+      try { const r = await call('org/categories/' + encodeURIComponent(k), { method: 'DELETE', body: {} }); ME.org = r.org; setCatalog({ ...r.catalog }); toast('Category deleted'); this.open(); } catch (err) { toast(err.message); } }));
     $('#saveCats').addEventListener('click', async () => { const c = picked('orgcat'); if (!c.length) return toast('Keep at least one category on.'); try { ME.org = await call('org', { method: 'PATCH', body: { categories: c } }); toast('Help page updated'); } catch (e) { toast(e.message); } });
     $('#invForm').addEventListener('submit', async e => {
       e.preventDefault(); $('#iErr').textContent = '';
