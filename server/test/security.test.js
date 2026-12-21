@@ -231,3 +231,25 @@ test('voice input is text only: audio files are never accepted or stored', async
   const empty = await ticket(A.org.slug, A.org.id, { description: '', audio: fakeAudio });
   assert.equal(empty.s, 400, 'audio alone is not a report');
 });
+
+test('custom "Something else" topic on QR signs: encoded in the QR, accepted on tickets, junk rejected', async () => {
+  const q = await A.c('GET', `/api/qr?loc=${encodeURIComponent('Lobby')}&cat=other&topic=${encodeURIComponent('Vending machine')}`);
+  assert.equal(q.s, 200); assert.match(q.b.url, /cat=other&topic=Vending\+machine$/);
+  assert.equal((await A.c('GET', `/api/qr?cat=other&topic=${encodeURIComponent('<script>x')}`)).s, 400, 'unsafe topic refused');
+  assert.doesNotMatch((await A.c('GET', '/api/qr?cat=tech&topic=Elevator')).b.url, /topic/, 'topic only applies to Something else');
+  const ok = await ticket(A.org.slug, A.org.id, { category: 'other', sub: 'Vending machine', description: 'Ate my dollar' });
+  assert.equal(ok.s, 201, JSON.stringify(ok.b));
+  const t = (await A.c('GET', '/api/tickets')).b.tickets.find(x => x.id === ok.b.id);
+  assert.equal(t.sub, 'Vending machine');
+  assert.equal((await ticket(A.org.slug, A.org.id, { category: 'other', sub: '<img src=x onerror=alert(1)>', description: 'xss try' })).s, 400);
+  assert.equal((await ticket(A.org.slug, A.org.id, { category: 'tech', sub: 'Vending machine', description: 'wrong cat' })).s, 400, 'custom topics only under Something else');
+});
+
+test('activity log: full export (owner/admin only) includes everything and is itself logged', async () => {
+  const page = await A.c('GET', '/api/audit');
+  const all = await A.c('GET', '/api/audit?all=1');
+  assert.equal(all.s, 200); assert.ok(all.b.entries.length >= page.b.entries.length); assert.equal(all.b.total, all.b.entries.length);
+  for (const e of all.b.entries) { assert.equal(e.hash, undefined); assert.equal(e.orgId, undefined); }
+  const after = await A.c('GET', '/api/audit');
+  assert.equal(after.b.entries[0].action, 'audit.exported', 'exports are recorded');
+});

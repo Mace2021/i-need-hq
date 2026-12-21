@@ -388,7 +388,8 @@ app.post('/api/public/org/:slug/tickets', S.limit('ticket-ip', 30, 10 * 60e3), S
   const b = req.body, org = req.org;
   const category = org.categories.includes(b.category) && CATEGORIES[b.category] ? b.category : null;
   if (!category) return fail(res, 400, 'Pick a category.');
-  const sub = CATEGORIES[category].subs.includes(b.sub) ? b.sub : null; if (!sub) return fail(res, 400, 'Pick an issue type.');
+  // "Something else" also takes a custom topic printed on the host's QR sign (e.g. "Elevator")
+  const sub = CATEGORIES[category].subs.includes(b.sub) ? b.sub : (category === 'other' ? customTopic(b.sub) : null); if (!sub) return fail(res, 400, 'Pick an issue type.');
   const t = { name: clean(b.name, 80), email: normEmail(b.email), phone: clean(b.phone, 30).replace(/[^\d+()\-.\s]/g, ''),
     category, sub, method: b.method === 'record' ? 'record' : 'type', description: clean(b.description, 3000), transcript: clean(b.transcript, 3000),
     location: clean(b.location, 120), started: WHEN.includes(b.started) ? b.started : 'Just now', urgency: SLA_HOURS[b.urgency] ? b.urgency : 'medium' };
@@ -504,12 +505,15 @@ app.get('/api/tickets/:id/attachment/:kind', auth, (req, res) => {
 // ======================= TEAM: QR codes =======================
 app.get('/api/qr', auth, S.limit('qr', 300, 60e3), ah(async (req, res) => {
   const loc = clean(req.query.loc, 120), cat = req.org.categories.includes(req.query.cat) ? req.query.cat : '';
-  const url = `${config.APP_URL}/r/${req.org.slug}` + (loc || cat ? '?' + new URLSearchParams({ ...(loc && { loc }), ...(cat && { cat }) }) : '');
+  const topic = cat === 'other' ? customTopic(req.query.topic) : '';
+  if (cat === 'other' && req.query.topic && !topic) return fail(res, 400, 'Custom category: 2–40 letters, numbers, spaces and . , \' & ( ) / - only.');
+  const url = `${config.APP_URL}/r/${req.org.slug}` + (loc || cat ? '?' + new URLSearchParams({ ...(loc && { loc }), ...(cat && { cat }), ...(topic && { topic }) }) : '');
   res.json({ url, svg: await QRCode.toString(url, { type: 'svg', margin: 1, width: 180, errorCorrectionLevel: 'M', color: { dark: '#011C55', light: '#ffffff' } }) });
 }));
 
 // ======================= TEAM: members (owner/admin) =======================
 const memberView = u => ({ id: u.id, name: u.name, email: u.email, role: u.role, categories: u.categories, status: u.status, mfa: !!u.mfa?.enabled, lastLoginAt: u.lastLoginAt, createdAt: u.createdAt });
+const customTopic = v => { const t = String(v ?? '').replace(/\s+/g, ' ').trim(); return /^[\p{L}\p{N}][\p{L}\p{N} .,'&()\/-]{1,39}$/u.test(t) ? t : ''; };
 const validCats = (org, cats) => { const c = [].concat(cats || []).filter(x => x === '*' || org.categories.includes(x)); return c.includes('*') ? ['*'] : [...new Set(c)]; };
 app.get('/api/team', auth, role('owner', 'admin'), (req, res) => res.json({ members: db().users.filter(u => u.orgId === req.org.id).map(memberView), seats: req.org.subscription.seats, seatsUsed: seatsUsed(req.org) }));
 app.post('/api/team', auth, role('owner', 'admin'), activeSub, S.limit('invite-send', 30, 3600e3), ah(async (req, res) => {
@@ -561,7 +565,10 @@ app.patch('/api/org', auth, role('owner', 'admin'), (req, res) => {
   res.json(orgSummary(req.org));
 });
 app.get('/api/audit', auth, role('owner', 'admin'), (req, res) => {
-  res.json({ intact: store.verifyAudit(), entries: db().audit.filter(a => a.orgId === req.org.id).slice(-300).reverse().map(({ prev, hash, orgId, ...a }) => a) });
+  const mine = db().audit.filter(a => a.orgId === req.org.id);
+  if (req.query.all === '1') audit(req, 'audit.exported', '', `${mine.length} entries`);
+  res.json({ intact: store.verifyAudit(), total: mine.length,
+    entries: (req.query.all === '1' ? mine : mine.slice(-300)).reverse().map(({ prev, hash, orgId, ...a }) => a) });
 });
 
 // ======================= BILLING (owner only) — one subscription per host =======================

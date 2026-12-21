@@ -62,7 +62,11 @@ Requesters never need an account. They track tickets with a private 12-character
 ## How people reach a host
 - **QR code / link:** `/r/<host>?loc=Room 12` opens that host's button with the room filled in, and remembers the host on that phone.
 - **Help code:** on the home page, tapping **I Need** asks once for the host's 6-character code (shown in the Team app and printed on every QR poster).
+- **Custom categories on signs:** on the QR page, pre-select **Something else** and type your own category (e.g. *Elevator*, *Vending machine*). The sign shows it, scanners skip straight to describing the problem, and tickets read “Something else › Elevator”. Allowed: 2–40 letters, numbers, spaces and . , ' & ( ) / -.
 - **Scan instead of typing:** the help-code box has a **Scan** button. It opens the camera (after the browser asks permission), reads the QR sign and fills in the code, plus the room and category printed on that sign. QR codes that point to other websites are ignored. Decoding happens on the phone (built-in reader where available, otherwise the bundled open-source jsQR, Apache-2.0, `public/vendor/`); nothing is recorded or uploaded.
+
+## Activity log
+Owners and admins see a tamper-evident log (each entry is chained by hash; the page shows whether the chain verifies). Click any column (When, Who, What, Target, IP) to sort; click again to reverse. **⬇ Export CSV** downloads the full log (not just the latest 300 rows) as a spreadsheet-safe CSV, and the export itself is recorded in the log.
 
 ## Operator tools (on the Oracle server)
 - `sudo ihq-email`: set the SMTP account (password typed hidden) and send a test email.

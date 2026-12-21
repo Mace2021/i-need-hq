@@ -15,13 +15,15 @@ const W = {
     if (!ORG && !(await Org.pick())) return;
     const me = kiosk ? {} : store.get('ihq.me', {});
     this.d = { name: me.name || '', email: me.email || '', phone: me.phone || '', remember: !kiosk && me.remember !== false,
-      category: CATS[params.get('cat')] ? params.get('cat') : '', sub: '', spoke: false, description: '', photo: '',
+      category: CATS[params.get('cat')] ? params.get('cat') : '', sub: params.get('cat') === 'other' ? topicOf(params.get('topic')) : '', spoke: false, description: '', photo: '',
       location: params.get('loc') || '', started: 'Just now', urgency: 'medium' };
-    this.step = this.d.name && emailOk(this.d.email) ? (this.d.category ? 2 : 1) : 0;
+    this.step = this.d.name && emailOk(this.d.email) ? this.after() : 0;
     this.remembered = this.step > 0;
     Pow.start('ticket:' + ORG.id);   // anti-bot check runs quietly in the background
     show('v-wizard'); this.render();
   },
+  /** First question after contact details: skip what the QR sign already answered. */
+  after() { return this.d.category ? (this.d.sub ? 3 : 2) : 1; },
   render() {
     const s = this.steps[this.step], d = this.d, b = $('#wizbody');
     $('#progbar').style.width = ((this.step + 1) / this.steps.length * 100) + '%';
@@ -37,8 +39,8 @@ const W = {
       <div class="err" id="ferr" role="alert"></div>`;
     if (s === 'category') h = `<div class="stepq">What kind of issue?</div>${this.remembered ? `<div class="stepsub">Reporting as <b>${esc(d.name)}</b> · <a href="#" id="notme">not you?</a></div>` : '<div class="stepsub">Pick the closest match.</div>'}
       <div class="grid">${Object.entries(CATS).map(([k, c]) => `<button type="button" class="tile ${d.category === k ? 'on' : ''}" data-cat="${esc(k)}"><span class="ic">${ICONS[k] || '•'}</span>${esc(c.label)}</button>`).join('')}</div>`;
-    if (s === 'sub') { const c = CATS[d.category];
-      h = `<div class="stepq">${ICONS[d.category] || ''} ${esc(c.label)}: what exactly?</div><div class="chips" style="margin-top:16px">${c.subs.map(x => `<button type="button" class="chip ${d.sub === x ? 'on' : ''}" data-sub="${esc(x)}">${esc(x)}</button>`).join('')}</div>`; }
+    if (s === 'sub') { const c = CATS[d.category], topic = d.category === 'other' ? topicOf(params.get('topic')) : '';
+      h = `<div class="stepq">${ICONS[d.category] || ''} ${esc(c.label)}: what exactly?</div><div class="chips" style="margin-top:16px">${(topic ? [topic, ...c.subs.filter(x => x !== topic)] : c.subs).map(x => `<button type="button" class="chip ${d.sub === x ? 'on' : ''}" data-sub="${esc(x)}">${esc(x)}</button>`).join('')}</div>`; }
     if (s === 'details') h = `<div class="stepq">Tell us what’s happening</div><div class="stepsub">${esc(CATS[d.category].label)} › <b>${esc(d.sub)}</b></div>
       <label class="f" for="fdesc">Describe the problem</label>
       <div class="dict"><textarea class="in" id="fdesc" maxlength="3000" placeholder="${Mic.supported() ? 'Type here, or tap 🎙 and speak. Your words appear here as text.' : 'e.g. The Wi-Fi keeps dropping every few minutes.'}">${esc(d.description)}</textarea>
@@ -126,7 +128,9 @@ const W = {
     if (n > 0 && !this.validate()) return;
     if (n < 0 && this.step === 0) { show('v-home'); return; }
     if (Mic.on) Mic.stop();
-    this.step = Math.max(0, Math.min(this.steps.length - 1, this.step + n)); this.render();
+    let to = this.step + n;
+    if (n > 0 && this.step === 0) to = this.after();
+    this.step = Math.max(0, Math.min(this.steps.length - 1, to)); this.render();
   },
   async submit() {
     const d = this.d, btn = $('#wnext'); btn.disabled = true; btn.textContent = 'Sending securely…';
@@ -246,6 +250,8 @@ $('#trGo').addEventListener('click', () => Track.go());
 $('#trCode').addEventListener('keydown', e => { if (e.key === 'Enter') Track.go(); });
 addEventListener('hashchange', () => { if (location.pathname === '/track' && location.hash.length > 1) { $('#trCode').value = decodeURIComponent(location.hash.slice(1)); history.replaceState(null, '', '/track'); Track.go(); } });
 
+const topicOf = v => { const t = String(v ?? '').replace(/\s+/g, ' ').trim(); return /^[\p{L}\p{N}][\p{L}\p{N} .,'&()\/-]{1,39}$/u.test(t) ? t : ''; };
+
 /* ---------------- QR scan: camera fills in the help code ---------------- */
 const QR_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V4a1 1 0 0 1 1-1h3M17 3h3a1 1 0 0 1 1 1v3M21 17v3a1 1 0 0 1-1 1h-3M7 21H4a1 1 0 0 1-1-1v-3"/><rect x="7" y="7" width="4" height="4" rx=".5"/><rect x="13" y="7" width="4" height="4" rx=".5"/><rect x="7" y="13" width="4" height="4" rx=".5"/><path d="M13 13h1.5M17 13v1.5M13 17h4M15.5 15.5v0"/></svg>';
 const Scan = {
@@ -299,7 +305,7 @@ const Scan = {
     const sl = (u.pathname.match(/^\/r\/([\w-]{1,80})$/) || [])[1];
     const code = (u.searchParams.get('org') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (!sl && code.length !== 6) return null;
-    return { slug: sl, code: code.length === 6 ? code : '', loc: u.searchParams.get('loc') || '', cat: u.searchParams.get('cat') || '' };
+    return { slug: sl, code: code.length === 6 ? code : '', loc: u.searchParams.get('loc') || '', cat: u.searchParams.get('cat') || '', topic: u.searchParams.get('topic') || '' };
   },
   async found(text) {
     if (this.handling) return;
@@ -314,6 +320,7 @@ const Scan = {
       if (!(await Org.load(sl))) throw new Error('That help sign isn’t active.');
       if (r.loc) params.set('loc', r.loc.slice(0, 120));
       if (r.cat) params.set('cat', r.cat);
+      if (r.topic) params.set('topic', r.topic);
       Org.chip();
       $('#orgCode').value = ORG.code || r.code || '';
       this.stop();
