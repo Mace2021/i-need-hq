@@ -400,11 +400,11 @@ const Billing = {
       modal(`<div class="mh"><h2>Close ${esc(ME.org.name)}?</h2><button class="x" data-close aria-label="Close">×</button></div>
         <form class="mb" id="clF"><p>This permanently deletes every ticket, photo, team member and log record for this organization. Export your activity log first if you need a copy.</p>
         <label class="f" for="clN">Type <b>${esc(ME.org.name)}</b> to confirm</label><input class="in" id="clN" autocomplete="off" required>
-        <label class="f" for="clP">Your password</label><input class="in" id="clP" type="password" autocomplete="current-password" required>
+        ${signFields()}
         <div class="err" id="clErr" role="alert"></div></form>
         <div class="mf"><button class="btn ghost" data-close>Keep my account</button><button class="btn danger" form="clF">Delete everything</button></div>`);
       $('#clF').addEventListener('submit', async e => { e.preventDefault();
-        try { await call('org/close', { method: 'POST', body: { confirm: $('#clN').value, password: $('#clP').value } }); closeModal(); ME = null;
+        try { await call('org/close', { method: 'POST', body: { confirm: $('#clN').value, ...signBody() } }); closeModal(); ME = null;
           document.body.innerHTML = '<main><div class="card pad" style="max-width:520px;margin:60px auto;text-align:center"><h1>Account closed</h1><p>All of your organization’s data has been deleted. Thank you for using I Need HQ.</p><p><a class="btn pri" href="/">Home</a></p></div></main>';
         } catch (err) { $('#clErr').textContent = err.message; } });
     });
@@ -453,7 +453,14 @@ const Sec = {
 };
 
 /* ============================ ACTIVITY (audit log) ============================ */
-const KEEP_LOG = new Set(['audit.deleted', 'data.erased', 'audit.retention']);   // deletion notes stay (no personal details)
+const KEEP_LOG = new Set(['audit.deleted', 'data.erased', 'audit.retention', 'data.redacted', 'audit.redacted']);   // removal notes stay (no personal details)
+/** "Sign for it": full name + password (+ two-step code). Used before any removal of personal data. */
+const signFields = () => `<fieldset class="sign"><legend>✍️ Sign for this</legend>
+  <label class="f" for="sgN">Type your full name: <b>${esc(ME.user.name)}</b></label><input class="in" id="sgN" autocomplete="off" required>
+  <label class="f" for="sgP">Your password</label><input class="in" id="sgP" type="password" autocomplete="current-password" required>
+  ${ME.user.mfa ? '<label class="f" for="sgC">Two-step code from your authenticator app</label><input class="in bignum" id="sgC" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>' : ''}
+  <p class="small muted" style="margin:8px 0 0">Your name is recorded with this action in the activity log.</p></fieldset>`;
+const signBody = () => ({ signature: $('#sgN').value, password: $('#sgP').value, code: $('#sgC')?.value || '' });
 const Activity = {
   A: null, sort: { key: 'at', dir: -1 },
   COLS: [['at', 'When'], ['actor', 'Who'], ['action', 'What'], ['target', 'Target'], ['ip', 'IP']],
@@ -461,8 +468,8 @@ const Activity = {
     try { this.A = await call('audit'); } catch (e) { $('#v-activity').innerHTML = `<div class="note bad">${esc(e.message)}</div>`; return; }
     const A = this.A;
     $('#v-activity').innerHTML = `<div class="ptop"><h1>Activity log</h1><div class="row">${A.intact ? '<span class="pill active">✓ Log verified, no tampering</span>' : '<span class="pill high">⚠ Log integrity check failed</span>'}
-      <button class="btn sm" id="auCsv">⬇ Export CSV</button><button class="btn sm" id="auErase">🗑 Delete a person’s data</button></div></div>
-      <div class="card"><div class="scroll"><table class="sortable"><thead><tr>${this.COLS.map(([k, l]) => `<th><button type="button" class="sorth" data-k="${k}">${l}<span class="arr" aria-hidden="true"></span></button></th>`).join('')}<th><span class="sr">Delete</span></th></tr></thead><tbody id="auBody"></tbody></table></div>
+      <button class="btn sm" id="auCsv">⬇ Export CSV</button><button class="btn sm" id="auErase">🧹 Remove a person’s details</button></div></div>
+      <div class="card"><div class="scroll"><table class="sortable"><thead><tr>${this.COLS.map(([k, l]) => `<th><button type="button" class="sorth" data-k="${k}">${l}<span class="arr" aria-hidden="true"></span></button></th>`).join('')}<th><span class="sr">Remove personal details</span></th></tr></thead><tbody id="auBody"></tbody></table></div>
       <div class="small muted" style="padding:10px 14px">${A.entries.length} most recent entries shown. The CSV export includes the full log${A.total > A.entries.length ? ` (${A.total} entries)` : ''}.</div></div>`;
     $$('.sorth').forEach(b => b.addEventListener('click', () => { const k = b.dataset.k;
       this.sort = this.sort.key === k ? { key: k, dir: -this.sort.dir } : { key: k, dir: k === 'at' ? -1 : 1 }; this.rows(); }));
@@ -476,36 +483,41 @@ const Activity = {
     const val = a => key === 'action' ? `${a.action} ${a.detail || ''}` : String(a[key] ?? '');
     const list = [...this.A.entries].sort((x, y) => (key === 'at' ? (x.at < y.at ? -1 : x.at > y.at ? 1 : 0) : cmp.compare(val(x), val(y))) * dir || (x.at < y.at ? 1 : -1));
     $('#auBody').innerHTML = list.map(a => `<tr><td class="small">${fmt(a.at)}</td><td class="small">${esc(a.actor)}</td><td><b>${esc(a.action)}</b>${a.detail ? `<div class="small muted">${esc(a.detail)}</div>` : ''}</td><td class="small">${esc(a.target)}</td><td class="small muted">${esc(a.ip)}</td>
-      <td>${KEEP_LOG.has(a.action) ? '' : `<button type="button" class="linkbtn" data-del="${esc(a.id)}" aria-label="Delete this record" title="Delete this record">🗑</button>`}</td></tr>`).join('')
+      <td>${KEEP_LOG.has(a.action) ? '' : a.redacted ? '<span class="pill small" title="Personal details removed">🔒 removed</span>' : `<button type="button" class="linkbtn" data-del="${esc(a.id)}" aria-label="Remove personal details from this record" title="Remove personal details (name, email, phone, IP)">🧹</button>`}</td></tr>`).join('')
       || '<tr><td colspan="6" class="muted">No activity yet.</td></tr>';
     $$('.sorth').forEach(b => { const on = b.dataset.k === key; b.classList.toggle('on', on); b.querySelector('.arr').textContent = on ? (dir > 0 ? ' ▲' : ' ▼') : ' ↕';
       b.closest('th').setAttribute('aria-sort', on ? (dir > 0 ? 'ascending' : 'descending') : 'none'); });
   },
   del(a) {
     if (!a) return;
-    modal(`<div class="mh"><div><h2>Delete this record?</h2><div class="muted small">${fmt(a.at)} · ${esc(a.action)} · ${esc(a.actor)}</div></div><button class="x" data-close aria-label="Close">×</button></div>
-      <div class="mb"><label class="f" for="dReason">Why?</label><select class="in" id="dReason"><option value="request">The person asked for their data to be deleted</option><option value="mistake">Recorded by mistake</option><option value="other">Other</option></select>
-      <p class="small muted" style="margin-top:12px">The record is deleted permanently. A note that one record was deleted (with its type and time, but no personal details) is added to the log, so the log still verifies. Backup copies are removed automatically within 14 days.</p></div>
-      <div class="mf"><button class="btn ghost" data-close>Cancel</button><button class="btn danger" id="dGo">Delete record</button></div>`);
-    $('#dGo').addEventListener('click', async () => { try { await call('audit/' + encodeURIComponent(a.id), { method: 'DELETE', body: { reason: $('#dReason').value } }); closeModal(); toast('Record deleted'); this.open(); } catch (e) { toast(e.message); } });
+    modal(`<div class="mh"><div><h2>Remove personal details?</h2><div class="muted small">${fmt(a.at)} · ${esc(a.action)} · ${esc(a.actor)}</div></div><button class="x" data-close aria-label="Close">×</button></div>
+      <form class="mb" id="dF"><p class="small">The <b>name, email, phone and IP address</b> in this record are removed. The record itself (what happened, when, which ticket) <b>stays</b> in the log until it reaches the normal 1-year limit.</p>
+      <label class="f" for="dReason">Why?</label><select class="in" id="dReason"><option value="request">The person asked for their data to be deleted</option><option value="mistake">Recorded by mistake</option><option value="other">Other</option></select>
+      ${signFields()}<div class="err" id="dErr" role="alert"></div></form>
+      <div class="mf"><button class="btn ghost" data-close>Cancel</button><button class="btn danger" form="dF">Sign and remove details</button></div>`);
+    $('#dF').addEventListener('submit', async e => { e.preventDefault();
+      try { await call('audit/' + encodeURIComponent(a.id) + '/redact', { method: 'POST', body: { reason: $('#dReason').value, ...signBody() } }); closeModal(); toast('Personal details removed; record kept'); this.open(); } catch (err) { $('#dErr').textContent = err.message; } });
   },
   erase() {
-    modal(`<div class="mh"><div><h2>Delete a person’s data</h2><div class="muted small">Use this when someone asks you to delete their information.</div></div><button class="x" data-close aria-label="Close">×</button></div>
+    modal(`<div class="mh"><div><h2>Remove a person’s details</h2><div class="muted small">Use this when someone asks you to delete their information.</div></div><button class="x" data-close aria-label="Close">×</button></div>
       <form class="mb" id="erF"><label class="f" for="erE">Their email address</label><input class="in" id="erE" type="email" maxlength="254" required autocomplete="off">
-      <div id="erOut" style="margin-top:12px"></div><div class="err" id="erErr" role="alert"></div></form>
-      <div class="mf"><button class="btn ghost" data-close>Cancel</button><button class="btn" id="erFind" form="erF">Find their data</button><button class="btn danger" id="erGo" hidden>Delete everything listed</button></div>`);
+      <div id="erOut" style="margin-top:12px"></div><div id="erSign"></div><div class="err" id="erErr" role="alert"></div></form>
+      <div class="mf"><button class="btn ghost" data-close>Cancel</button><button class="btn" id="erFind" form="erF">Find their records</button><button class="btn danger" id="erGo" hidden>Sign and remove details</button></div>`);
     const email = () => $('#erE').value.trim();
-    $('#erF').addEventListener('submit', async e => { e.preventDefault(); $('#erErr').textContent = ''; $('#erGo').hidden = true;
+    $('#erE').addEventListener('input', () => { $('#erGo').hidden = true; $('#erSign').innerHTML = ''; $('#erFind').hidden = false; });
+    $('#erF').addEventListener('submit', async e => { e.preventDefault(); $('#erErr').textContent = '';
+      if (!$('#erGo').hidden) return go();
       try { const r = await call('privacy/person', { method: 'POST', body: { email: email() } }), p = r.preview, total = p.tickets + p.following + p.logs + p.emails;
         $('#erOut').innerHTML = total ? `<div class="note">Found for <b>${esc(email())}</b>:<ul class="small" style="margin:6px 0 0;padding-left:18px">
-          <li>${p.tickets} ticket(s) they reported (with any photos)</li><li>${p.following} ticket(s) they follow (they’ll stop getting updates)</li>
+          <li>${p.tickets} ticket(s) they reported</li><li>${p.following} ticket(s) they follow (they’ll stop getting updates)</li>
           <li>${p.logs} activity-log record(s) about them</li><li>${p.emails} sent-email record(s)</li></ul>
-          <p class="small muted" style="margin:8px 0 0">Deleting is permanent. The log keeps a note of how many items were deleted, but not who they were about.</p></div>`
+          <p class="small" style="margin:8px 0 0">Their <b>name, email, phone and IP address</b> are removed from all of these. The tickets and records themselves are <b>kept</b> (shown as “removed on request”) for their normal retention period.</p></div>`
           : `<div class="note">Nothing found for <b>${esc(email())}</b>.</div>`;
-        $('#erGo').hidden = !total; } catch (err) { $('#erErr').textContent = err.message; } });
-    $('#erGo').addEventListener('click', async () => {
-      try { const r = await call('privacy/person', { method: 'POST', body: { email: email(), confirm: true } }); closeModal();
-        toast(`Deleted: ${r.deleted.tickets} ticket(s), ${r.deleted.logs} log record(s), ${r.deleted.emails} email record(s)`); this.open(); } catch (err) { $('#erErr').textContent = err.message; } });
+        if (total) { $('#erSign').innerHTML = signFields(); $('#erGo').hidden = false; $('#erFind').hidden = true; $('#sgN').focus(); } } catch (err) { $('#erErr').textContent = err.message; } });
+    const go = async () => {
+      try { const r = await call('privacy/person', { method: 'POST', body: { email: email(), confirm: true, ...signBody() } }); closeModal();
+        toast(`Details removed from ${r.removed.tickets} ticket(s), ${r.removed.logs} log record(s), ${r.removed.emails} email record(s); records kept`); this.open(); } catch (err) { $('#erErr').textContent = err.message; } };
+    $('#erGo').addEventListener('click', () => $('#erF').requestSubmit());
   },
   async csv() {
     let all; try { all = (await call('audit?all=1')).entries; } catch (e) { return toast(e.message); }

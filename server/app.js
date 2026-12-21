@@ -484,7 +484,7 @@ function move(to) {
     });
     const ev = to === 'progress' ? 'started' : 'completed';
     // every update email carries the requester's own private tracking link
-    queueMail(t.email, ticketEmail(t, req.org, ev, { trackUrl: t.trackCode ? `${config.APP_URL}/track#${t.trackCode}` : `${config.APP_URL}/track` }), { orgId: req.org.id, ticket: t.id, event: ev });
+    if (t.email) queueMail(t.email, ticketEmail(t, req.org, ev, { trackUrl: t.trackCode ? `${config.APP_URL}/track#${t.trackCode}` : `${config.APP_URL}/track` }), { orgId: req.org.id, ticket: t.id, event: ev });
     for (const w of t.watchers) queueMail(w.email, ticketEmail(t, req.org, ev, { watcher: true, trackUrl: w.trackCode ? `${config.APP_URL}/track#${w.trackCode}` : undefined }), { orgId: req.org.id, ticket: t.id, event: ev });
     notifyWebhook(req.org, `${to === 'progress' ? '🛠' : '✅'} ${t.id} ${ev} by ${by}`);
     res.json(teamTicket(t));
@@ -599,57 +599,89 @@ app.get('/api/audit', auth, role('owner', 'admin'), (req, res) => {
     entries: (req.query.all === '1' ? mine : mine.slice(-300)).reverse().map(({ prev, hash, orgId, ...a }) => ({ id: hash, ...a })) });
 });
 
-// ======================= PRIVACY: deleting records (privacy policy §8–9) =======================
-const KEEP = new Set(['audit.deleted', 'data.erased', 'audit.retention']);   // records of deletions are kept for accountability
-function eraseTickets(d, ids) {
-  for (const t of d.tickets) if (ids.has(t.id)) for (const a of Object.values(t.attachments || {})) store.delBlob(a.id);
-  d.tickets = d.tickets.filter(t => !ids.has(t.id));
+// ======================= PRIVACY: removing personal details (privacy policy §8–9) =======================
+// Records are never deleted on request: the person's name, email, phone and IP address are removed, and the record
+// itself stays for its normal retention period. Whoever does it must sign: their full name, password, and
+// two-step code (if they use one). The signature is stored on a note in the log.
+const KEEP = new Set(['audit.deleted', 'data.erased', 'audit.retention', 'data.redacted', 'audit.redacted']);
+const REMOVED = '[removed on request]';
+const GENERIC_ACTORS = new Set(['requester', 'public', 'system', 'stripe']);
+const EMAIL_RX = /[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[a-z]{2,}/gi, PHONE_RX = /\+?\d[\d\s().-]{6,}\d/g;
+function signOff(req) {
+  const u = req.user, b = req.body || {};
+  const sig = clean(b.signature, 80).replace(/\s+/g, ' ').toLowerCase();
+  if (!sig || sig !== u.name.replace(/\s+/g, ' ').trim().toLowerCase()) return `Sign by typing your full name exactly as it appears on your account (${u.name}).`;
+  if (!S.verifyPassword(String(b.password || '').slice(0, 200), u.passHash)) return 'Password is incorrect.';
+  if (u.mfa?.enabled) {
+    const step = S.verifyTotp(S.decrypt(Buffer.from(u.mfa.secret, 'base64'), 'mfa:' + u.id).toString(), clean(b.code, 6), u.mfa.lastStep ?? -1);
+    if (step < 0) return 'That two-step code didn’t match. Use the current code from your authenticator app.';
+    store.tx(() => { u.mfa.lastStep = step; });
+  }
+  return null;
 }
-// Delete one activity-log record (e.g. a person asked for it to be removed). The deletion itself is logged.
-app.delete('/api/audit/:id', auth, role('owner', 'admin'), (req, res) => {
+/** Strip personal details from one log record; the record itself stays. `who` = specific emails to scrub (optional). */
+function redactEntry(e, who = []) {
+  const scrub = v => { let t = String(v ?? ''); for (const w of who) t = t.split(w).join(REMOVED); return t.replace(EMAIL_RX, REMOVED).replace(PHONE_RX, REMOVED); };
+  if (!GENERIC_ACTORS.has(e.actor)) e.actor = REMOVED;
+  e.target = EMAIL_RX.test(String(e.target)) ? REMOVED : e.target; EMAIL_RX.lastIndex = 0;
+  e.detail = scrub(e.detail); e.ip = ''; e.redacted = now();
+}
+// Remove personal details from one activity-log record.
+app.post('/api/audit/:id/redact', auth, role('owner', 'admin'), S.limit('sign', 10, 15 * 60e3), (req, res) => {
   const e = db().audit.find(a => a.hash === req.params.id && a.orgId === req.org.id);
   if (!e) return fail(res, 404, 'That record no longer exists. Reload the log.');
-  if (KEEP.has(e.action)) return fail(res, 400, 'Records of deletions are kept so there’s a trail of what was removed. They contain no personal details.');
+  if (KEEP.has(e.action)) return fail(res, 400, 'This is a record of a removal. It has no personal details and is kept as the trail.');
+  if (e.redacted) return fail(res, 400, 'Personal details were already removed from this record.');
+  const bad = signOff(req); if (bad) return fail(res, 400, bad);
   const reason = ['request', 'mistake', 'other'].includes(req.body.reason) ? req.body.reason : 'other';
-  store.tx(d => { d.audit = d.audit.filter(a => a !== e); store.resealAudit(); audit(req, 'audit.deleted', '', `1 record (${e.action}, ${e.at.slice(0, 16).replace('T', ' ')} UTC) · reason: ${reason}`); });
+  store.tx(() => { redactEntry(e); store.resealAudit();
+    audit(req, 'audit.redacted', '', `Personal details removed from 1 record (${e.action}, ${e.at.slice(0, 16).replace('T', ' ')} UTC) · reason: ${reason} · signed: ${req.user.name}`); });
   res.json({ ok: true });
 });
-// Everything about one person (by email): their tickets (with photos), emails sent to them, and log records about them.
+// Everything about one person (by email): their tickets, follows, emails sent to them, log records about them.
 function personData(org, email) {
   const d = db(), mineT = d.tickets.filter(t => t.orgId === org.id && (t.email === email || (t.watchers || []).some(w => w.email === email)));
   const own = new Set(mineT.filter(t => t.email === email).map(t => t.id)), followed = mineT.filter(t => !own.has(t.id)).map(t => t.id);
-  const logs = d.audit.filter(a => a.orgId === org.id && !KEEP.has(a.action) && (a.actor.toLowerCase().includes(email) || String(a.target).toLowerCase() === email || String(a.detail).toLowerCase().includes(email) || own.has(a.target)));
+  const logs = d.audit.filter(a => a.orgId === org.id && !KEEP.has(a.action) && (a.actor.toLowerCase().includes(email) || String(a.target).toLowerCase() === email || String(a.detail).toLowerCase().includes(email) || (own.has(a.target) && a.action === 'ticket.created')));
   const mail = d.outbox.filter(m => m.orgId === org.id && [].concat(m.to).some(x => String(x).toLowerCase() === email));
   return { own, followed, logs, mail };
 }
 app.post('/api/privacy/person', auth, role('owner', 'admin'), S.limit('erase', 60, 3600e3), (req, res) => {
   const email = normEmail(req.body.email); if (!emailOk(email)) return fail(res, 400, 'Enter a valid email address.');
-  if (db().users.some(u => u.orgId === req.org.id && u.email === email)) return fail(res, 400, 'That’s a member of your team. Remove them under Team first, then delete their records here.');
-  const p = personData(req.org, email);
-  if (!req.body.confirm) return res.json({ preview: { tickets: p.own.size, following: p.followed.length, logs: p.logs.length, emails: p.mail.length } });
+  if (db().users.some(u => u.orgId === req.org.id && u.email === email)) return fail(res, 400, 'That’s a member of your team. Remove them under Team first, then remove their details here.');
+  const p = personData(req.org, email), counts = { tickets: p.own.size, following: p.followed.length, logs: p.logs.length, emails: p.mail.length };
+  if (!req.body.confirm) return res.json({ preview: counts });
+  const bad = signOff(req); if (bad) return fail(res, 400, bad);
   store.tx(d => {
-    eraseTickets(d, p.own);
-    for (const t of d.tickets) if (p.followed.includes(t.id)) t.watchers = (t.watchers || []).filter(w => w.email !== email);
-    const logs = new Set(p.logs), mail = new Set(p.mail);
-    d.audit = d.audit.filter(a => !logs.has(a)); d.outbox = d.outbox.filter(m => !mail.has(m));
+    for (const t of d.tickets) {
+      if (p.own.has(t.id)) { const ph = t.phone; t.name = REMOVED; t.email = ''; t.phone = ''; t.redacted = now();
+        for (const f of ['description', 'transcript']) { let v = String(t[f] || '').split(email).join(REMOVED); if (ph && ph.length >= 7) v = v.split(ph).join(REMOVED); t[f] = v; } }
+      if (p.followed.includes(t.id)) t.watchers = (t.watchers || []).filter(w => w.email !== email);
+    }
+    for (const e of p.logs) redactEntry(e, [email]);
+    for (const m of p.mail) m.to = [].concat(m.to).map(x => String(x).toLowerCase() === email ? REMOVED : x);
     store.resealAudit();
-    audit(req, 'data.erased', '', `A person’s data was deleted on request: ${p.own.size} ticket(s), ${p.followed.length} follow(s), ${p.logs.length} log record(s), ${p.mail.length} email record(s)`);
+    audit(req, 'data.redacted', '', `A person’s name, email, phone and IP were removed on request from ${counts.tickets} ticket(s), ${counts.following} follow(s), ${counts.logs} log record(s), ${counts.emails} email record(s); the records are kept · signed: ${req.user.name}`);
   });
-  res.json({ ok: true, deleted: { tickets: p.own.size, following: p.followed.length, logs: p.logs.length, emails: p.mail.length } });
+  res.json({ ok: true, removed: counts });
 });
+function eraseTickets(d, ids) {
+  for (const t of d.tickets) if (ids.has(t.id)) for (const a of Object.values(t.attachments || {})) store.delBlob(a.id);
+  d.tickets = d.tickets.filter(t => !ids.has(t.id));
+}
 // Close a host account: deletes the organization and everything in it, immediately (backups age out within 14 days).
-app.post('/api/org/close', auth, role('owner'), S.limit('close', 5, 3600e3), (req, res) => {
+app.post('/api/org/close', auth, role('owner'), S.limit('close', 10, 3600e3), (req, res) => {
   const org = req.org, s = org.subscription;
   if (String(req.body.confirm || '').trim() !== org.name) return fail(res, 400, `Type your organization’s name (“${org.name}”) exactly to confirm.`);
-  if (!S.verifyPassword(String(req.body.password || ''), req.user.passHash)) return fail(res, 400, 'Password is incorrect.');
   if (s.stripeSubscriptionId && ['active', 'trialing', 'past_due'].includes(s.status)) return fail(res, 400, 'Cancel your paid subscription first (Billing → Manage subscription), then close the account.');
+  const bad = signOff(req); if (bad) return fail(res, 400, bad);
   store.tx(d => {
     const users = new Set(d.users.filter(u => u.orgId === org.id).map(u => u.id));
     eraseTickets(d, new Set(d.tickets.filter(t => t.orgId === org.id).map(t => t.id)));
     d.users = d.users.filter(u => !users.has(u.id)); d.sessions = d.sessions.filter(x => !users.has(x.userId)); d.tokens = d.tokens.filter(t => !users.has(t.userId));
     d.outbox = d.outbox.filter(m => m.orgId !== org.id); d.audit = d.audit.filter(a => a.orgId !== org.id); d.orgs = d.orgs.filter(o => o !== org);
     store.resealAudit();
-    store.audit({ orgId: '', actor: 'system', action: 'org.deleted', target: org.id, detail: 'Host closed its account; all its data was deleted', ip: '' });
+    store.audit({ orgId: '', actor: 'system', action: 'org.deleted', target: org.id, detail: `Host closed its account; all its data was deleted · signed by its owner`, ip: '' });
   });
   setSessionCookie(res, '', 0); res.json({ ok: true });
 });

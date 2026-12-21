@@ -143,7 +143,7 @@ test('Stripe webhooks must be signed', async () => {
 test('MFA (TOTP) with replay protection', async () => {
   const setup = await B.c('POST', '/api/auth/mfa/setup', {});
   assert.ok(setup.b.svg.startsWith('<svg'));
-  const code = S.totpAt(setup.b.secret, Math.floor(Date.now() / 30000));
+  const code = S.totpAt(setup.b.secret, Math.floor(Date.now() / 30000)); B.mfaSecret = setup.b.secret;
   assert.equal((await B.c('POST', '/api/auth/mfa/enable', { code })).s, 200);
   const c = client();
   const l = await c('POST', '/api/auth/login', { email: B.email, password: PW });
@@ -285,37 +285,51 @@ test('custom categories: host adds "Kitchen", it shows on the help page, takes t
   assert.equal(list.categoryLabel, 'Kitchen', 'old tickets keep their label');
 });
 
-test('activity log: delete one record — chain still verifies, deletion is noted, deletion notes can’t be deleted', async () => {
+test('activity log: removing personal details from a record needs a signature; the record stays and the log still verifies', async () => {
+  const me = (await A.c('GET', '/api/auth/me')).b.user;
+  const r1 = await ticket(A.org.slug, A.org.id, { email: 'rec.one@example.com', description: 'call me on 602 555 0199' });
   const before = await A.c('GET', '/api/audit');
-  const victim = before.b.entries.find(e => e.action === 'ticket.created');
-  assert.ok(victim.id);
-  assert.equal((await B.c('DELETE', `/api/audit/${victim.id}`, { reason: 'request' })).s, 404, 'another host can’t delete it');
-  const del = await A.c('DELETE', `/api/audit/${victim.id}`, { reason: 'request' });
-  assert.equal(del.s, 200, JSON.stringify(del.b));
+  const rec = before.b.entries.find(e => e.action === 'ticket.created' && e.target === r1.b.id);
+  assert.ok(rec.ip, 'has an IP before');
+  const url = `/api/audit/${rec.id}/redact`;
+  assert.equal((await B.c('POST', url, { signature: 'x', password: PW })).s, 404, 'another host can’t touch it');
+  assert.match((await A.c('POST', url, { reason: 'request' })).b.error, /Sign by typing your full name/);
+  assert.match((await A.c('POST', url, { reason: 'request', signature: me.name, password: 'wrong-password-123' })).b.error, /Password is incorrect/);
+  const ok = await A.c('POST', url, { reason: 'request', signature: '  ' + me.name.toUpperCase() + ' ', password: PW });
+  assert.equal(ok.s, 200, JSON.stringify(ok.b));
   const after = await A.c('GET', '/api/audit');
-  assert.equal(after.b.intact, true, 'log still verifies after deletion');
-  assert.ok(!after.b.entries.some(e => e.id === victim.id));
-  const note = after.b.entries[0]; assert.equal(note.action, 'audit.deleted'); assert.match(note.detail, /reason: request/);
-  assert.doesNotMatch(note.detail, /@/, 'no personal details in the note');
-  assert.equal((await A.c('DELETE', `/api/audit/${note.id}`, {})).s, 400, 'deletion notes are kept');
+  assert.equal(after.b.intact, true, 'log still verifies');
+  const kept = after.b.entries.find(e => e.action === 'ticket.created' && e.target === r1.b.id);
+  assert.ok(kept, 'the record is kept'); assert.equal(kept.ip, ''); assert.ok(kept.redacted);
+  const note = after.b.entries[0]; assert.equal(note.action, 'audit.redacted');
+  assert.match(note.detail, new RegExp(`signed: ${me.name}`)); assert.match(note.detail, /reason: request/);
+  assert.equal((await A.c('POST', `/api/audit/${kept.id}/redact`, { signature: me.name, password: PW })).s, 400, 'already removed');
+  assert.equal((await A.c('POST', `/api/audit/${note.id}/redact`, { signature: me.name, password: PW })).s, 400, 'removal notes are kept as the trail');
   assert.equal(store.verifyAudit(), true);
 });
 
-test('delete a person’s data on request: preview, then tickets/photos/emails/log records go; team members protected', async () => {
-  const who = 'erase.me@example.com';
-  const t1 = await ticket(A.org.slug, A.org.id, { email: who, description: 'Please delete me later' });
+test('remove a person’s details on request: signed; name/email/phone/IP go, tickets and log records stay', async () => {
+  const me = (await A.c('GET', '/api/auth/me')).b.user, who = 'erase.me@example.com';
+  const t1 = await ticket(A.org.slug, A.org.id, { name: 'Erin Erase', email: who, phone: '602-555-0142', description: 'Fridge leaking. Email me at erase.me@example.com or 602-555-0142' });
   assert.equal(t1.s, 201); await drainMail();
   assert.equal((await A.c('POST', '/api/privacy/person', { email: 'pat.owner' })).s, 400);
   const pv = await A.c('POST', '/api/privacy/person', { email: who });
-  assert.equal(pv.s, 200); assert.ok(pv.b.preview.tickets >= 1); assert.ok(pv.b.preview.logs >= 1); assert.ok(pv.b.preview.emails >= 1);
-  assert.ok((await A.c('GET', '/api/tickets')).b.tickets.some(t => t.id === t1.b.id), 'preview deletes nothing');
-  const go = await A.c('POST', '/api/privacy/person', { email: who, confirm: true });
-  assert.equal(go.s, 200); assert.equal(go.b.deleted.tickets, pv.b.preview.tickets);
-  assert.ok(!(await A.c('GET', '/api/tickets')).b.tickets.some(t => t.id === t1.b.id));
-  assert.equal((await A.c('POST', '/api/privacy/person', { email: who })).b.preview.tickets, 0);
-  const log = await A.c('GET', '/api/audit'); assert.equal(log.b.intact, true); assert.equal(log.b.entries[0].action, 'data.erased');
-  assert.ok(!JSON.stringify(log.b.entries).includes(who), 'nothing about them remains in the log');
-  const owner = (await A.c('GET', '/api/auth/me')).b.user.email;
+  assert.equal(pv.s, 200); assert.ok(pv.b.preview.tickets >= 1 && pv.b.preview.logs >= 1 && pv.b.preview.emails >= 1, JSON.stringify(pv.b));
+  assert.match((await A.c('POST', '/api/privacy/person', { email: who, confirm: true })).b.error, /Sign by typing/, 'must sign');
+  const go = await A.c('POST', '/api/privacy/person', { email: who, confirm: true, signature: me.name, password: PW });
+  assert.equal(go.s, 200, JSON.stringify(go.b));
+  const t = (await A.c('GET', '/api/tickets')).b.tickets.find(x => x.id === t1.b.id);
+  assert.ok(t, 'ticket is kept'); assert.equal(t.name, '[removed on request]'); assert.equal(t.email, ''); assert.equal(t.phone, '');
+  assert.equal(t.description, 'Fridge leaking. Email me at [removed on request] or [removed on request]');
+  const log = await A.c('GET', '/api/audit'); assert.equal(log.b.intact, true);
+  assert.equal(log.b.entries[0].action, 'data.redacted'); assert.match(log.b.entries[0].detail, new RegExp(`signed: ${me.name}`));
+  assert.ok(log.b.entries.some(e => e.target === t1.b.id && e.action === 'ticket.created' && e.ip === ''), 'log record kept, IP removed');
+  const all = JSON.stringify(log.b.entries) + JSON.stringify(store.d.outbox) + JSON.stringify(store.d.tickets);
+  assert.ok(!all.includes(who) && !all.includes('602-555-0142') && !all.includes('Erin Erase'), 'no trace of their details');
+  const done = (await A.c('POST', '/api/privacy/person', { email: who })).b.preview; assert.equal(done.tickets + done.logs + done.emails, 0);
+  // the ticket still works for the team: moving it along sends no email to nobody
+  assert.equal((await A.c('POST', `/api/tickets/${t1.b.id}/start`, {})).s, 200);
+  const owner = me.email;
   assert.equal((await A.c('POST', '/api/privacy/person', { email: owner })).s, 400, 'team members are removed under Team first');
   assert.equal((await client()('POST', '/api/privacy/person', { email: who })).s, 401);
 });
@@ -337,13 +351,17 @@ test('retention clean-up: expired sessions/links, 90-day email records and 1-yea
 test('close account: owner only, needs exact name + password, deletes everything and the help page stops', async () => {
   const c = B.c, org = (await c('GET', '/api/auth/me')).b.org, name = org.name;
   await ticket(org.slug, org.id, { description: 'something' });
-  assert.equal((await c('POST', '/api/org/close', { confirm: name.toLowerCase() + 'x', password: PW })).s, 400, 'name must match exactly');
-  assert.equal((await c('POST', '/api/org/close', { confirm: name, password: 'wrong-password-123' })).s, 400);
-  assert.equal((await A.c('POST', '/api/org/close', { confirm: name, password: PW })).s, 400, 'another host’s owner can’t close it');
+  const sig = (await c('GET', '/api/auth/me')).b.user.name;
+  assert.equal((await c('POST', '/api/org/close', { confirm: name.toLowerCase() + 'x', signature: sig, password: PW })).s, 400, 'name must match exactly');
+  assert.match((await c('POST', '/api/org/close', { confirm: name, password: PW })).b.error ?? '', /Sign by typing|Cancel your paid/, 'must sign');
+  assert.equal((await c('POST', '/api/org/close', { confirm: name, signature: sig, password: 'wrong-password-123' })).s, 400);
+  assert.equal((await A.c('POST', '/api/org/close', { confirm: name, signature: sig, password: PW })).s, 400, 'another host’s owner can’t close it');
   store.tx(d => { const o = d.orgs.find(x => x.id === org.id); o.subscription.stripeSubscriptionId = 'sub_test'; o.subscription.status = 'active'; });
-  assert.match((await c('POST', '/api/org/close', { confirm: name, password: PW })).b.error, /Cancel your paid subscription/, 'won’t delete while still being billed');
+  assert.match((await c('POST', '/api/org/close', { confirm: name, signature: sig, password: PW })).b.error, /Cancel your paid subscription/, 'won’t delete while still being billed');
   store.tx(d => { d.orgs.find(x => x.id === org.id).subscription.status = 'canceled'; });
-  const cl = await c('POST', '/api/org/close', { confirm: name, password: PW }); assert.equal(cl.s, 200, JSON.stringify(cl.b));
+  assert.match((await c('POST', '/api/org/close', { confirm: name, signature: sig, password: PW })).b.error, /two-step code/, 'two-step users must give their code');
+  store.tx(d => { d.users.find(u => u.email === B.email).mfa.lastStep = -1; });   // (the MFA test used up this time window's codes)
+  const cl = await c('POST', '/api/org/close', { confirm: name, signature: sig, password: PW, code: S.totpAt(B.mfaSecret, Math.floor(Date.now() / 30000)) }); assert.equal(cl.s, 200, JSON.stringify(cl.b));
   assert.equal((await client()('GET', `/api/public/org/${org.slug}`)).s, 404, 'help page gone');
   assert.ok(!store.d.users.some(u => u.orgId === org.id));
   assert.ok(!store.d.tickets.some(t => t.orgId === org.id) && !store.d.audit.some(a => a.orgId === org.id));
