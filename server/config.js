@@ -34,6 +34,9 @@ const config = {
   MIN_SEATS: +env.MIN_SEATS || 2,
   // You (the site operator) get an email when a new host confirms their account, and when a host starts paying or cancels. Set to "off" to stop.
   OPERATOR_EMAIL: env.OPERATOR_EMAIL === 'off' ? '' : (env.OPERATOR_EMAIL || 'elvizbiz@gmail.com'),
+  // "Continue with Google": OAuth client from Google Cloud Console (redirect URI: APP_URL/api/auth/google/callback). Button shows only when both are set.
+  GOOGLE_CLIENT_ID: env.GOOGLE_CLIENT_ID || '',
+  GOOGLE_CLIENT_SECRET: env.GOOGLE_CLIENT_SECRET || '',
   SHARE_LINK_DAILY_MAX: +env.SHARE_LINK_DAILY_MAX || 100,   // "email your users the link": recipients per host per day (Resend free plan: 100/day)
   TRIAL_DAYS: +env.TRIAL_DAYS || 14,
   TRIAL_SEATS: +env.TRIAL_SEATS || 3,

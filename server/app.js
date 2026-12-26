@@ -8,6 +8,7 @@ const S = require('./security');
 const { Store } = require('./store');
 const { Mailer, ticketEmail, simpleEmail, hostAlertEmail, helpLinkEmail } = require('./mailer');
 const billing = require('./billing');
+const google = require('./google');
 
 const store = new Store(config.DATA_DIR);
 const mailer = new Mailer();
@@ -217,10 +218,18 @@ function humanCheck(scopeFn) {
 app.get('/api/auth/me', (req, res) => {
   if (!req.user) return res.json({ user: null });
   const u = req.user;
-  res.json({ user: { id: u.id, name: u.name, email: u.email, role: u.role, categories: u.categories, mfa: !!u.mfa?.enabled },
+  res.json({ user: { id: u.id, name: u.name, email: u.email, role: u.role, categories: u.categories, mfa: !!u.mfa?.enabled, google: !!u.googleSub, hasPassword: !!u.passHash },
     org: orgSummary(req.org), csrf: req.session.csrf, catalog: catalog(req.org), billingMode: config.BILLING_MODE, emailLive: mailer.configured, mfaRequired: config.REQUIRE_MFA_FOR_ADMINS && isStaff(u) });
 });
 
+function newHost(orgName, owner) {
+  const slugBase = orgName.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'host';
+  const org = { id: uid(), code: newHelpCode(), name: orgName, slug: `${slugBase}-${S.randomToken(3).toLowerCase().replace(/[^a-z0-9]/g, 'x')}`, createdAt: now(), seq: 1000,
+    categories: Object.keys(CATEGORIES),
+    subscription: { plan: 'trial', status: 'trialing', seats: config.TRIAL_SEATS, trialEndsAt: new Date(Date.now() + config.TRIAL_DAYS * 864e5).toISOString() } };
+  const user = { id: uid(), orgId: org.id, role: 'owner', categories: ['*'], failed: 0, createdAt: now(), ...owner };
+  return { org, user };
+}
 app.post('/api/auth/signup', S.limit('signup', 5, 3600e3), humanCheck(() => 'signup'), ah(async (req, res) => {
   const orgName = clean(req.body.orgName, 80), name = clean(req.body.name, 80), email = normEmail(req.body.email), pw = String(req.body.password || '');
   if (orgName.length < 2 || name.length < 2) return fail(res, 400, 'Enter your organization and your name.');
@@ -231,11 +240,7 @@ app.post('/api/auth/signup', S.limit('signup', 5, 3600e3), humanCheck(() => 'sig
     queueMail(email, simpleEmail('Someone tried to sign up with your email', ['Someone tried to create an I Need HQ host account with this email address. If it was you, sign in or reset your password instead.']));
     return res.json({ ok: true, verify: true });
   }
-  const slugBase = orgName.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'host';
-  const org = { id: uid(), code: newHelpCode(), name: orgName, slug: `${slugBase}-${S.randomToken(3).toLowerCase().replace(/[^a-z0-9]/g, 'x')}`, createdAt: now(), seq: 1000,
-    categories: Object.keys(CATEGORIES),
-    subscription: { plan: 'trial', status: 'trialing', seats: config.TRIAL_SEATS, trialEndsAt: new Date(Date.now() + config.TRIAL_DAYS * 864e5).toISOString() } };
-  const user = { id: uid(), orgId: org.id, email, name, role: 'owner', categories: ['*'], passHash: S.hashPassword(pw), status: 'unverified', failed: 0, createdAt: now() };
+  const { org, user } = newHost(orgName, { email, name, passHash: S.hashPassword(pw), status: 'unverified' });
   const token = S.randomToken(32);
   store.tx(d => { d.orgs.push(org); d.users.push(user); d.tokens.push({ hash: S.sha256(token), type: 'verify', userId: user.id, expiresAt: new Date(Date.now() + 48 * 3600e3).toISOString() }); });
   req.auditOrg = org.id; req.auditActor = email; store.tx(() => audit(req, 'host.created', org.slug));
@@ -308,6 +313,42 @@ app.post('/api/auth/mfa/verify', S.limit('mfa', 10, 15 * 60e3), (req, res) => {
   res.json({ ok: true, csrf: createSession(req, res, u) });
 });
 
+// ---- Continue with Google ----
+app.get('/api/public/auth-options', (req, res) => res.json({ google: google.ready() }));
+app.get('/api/auth/google/start', S.limit('google', 30, 3600e3), (req, res) => {
+  if (!google.ready()) return res.redirect(302, '/app#gerr=' + encodeURIComponent('Google sign-in isn’t available yet.'));
+  const mode = req.query.mode === 'signup' ? 'signup' : 'login', orgName = clean(req.query.org, 80);
+  if (mode === 'signup' && orgName.length < 2) return res.redirect(302, '/app#signup');
+  google.start(res, { mode, orgName });
+});
+app.get('/api/auth/google/callback', S.limit('google-cb', 30, 3600e3), ah(async (req, res) => {
+  const back = (msg, view = 'login') => res.redirect(302, `/app#gerr=${encodeURIComponent(msg)}&v=${view}`);
+  let g; try { g = await google.finish(req, res); } catch (e) { return back(e.message); }
+  const { profile: p, mode, orgName } = g;
+  let u = db().users.find(x => x.email === p.email);
+  if (!u) {
+    if (mode !== 'signup' || orgName.length < 2) return back(`There’s no I Need HQ account for ${p.email}. Create a host account, or ask your team’s owner to invite this email.`, 'signup');
+    const made = newHost(orgName, { email: p.email, name: p.name || p.email.split('@')[0], passHash: null, status: 'active', googleSub: p.sub });
+    store.tx(d => { d.orgs.push(made.org); d.users.push(made.user); });
+    u = made.user; req.auditOrg = u.orgId; req.auditActor = u.email; store.tx(() => audit(req, 'host.created', made.org.slug, 'with Google'));
+    notifyOperator(`New host: ${made.org.name}`, [`${made.org.name} just created a host account with Google.`, `Owner: ${u.name} (${u.email})`, `Help code: ${made.org.code} · Trial ends ${String(made.org.subscription.trialEndsAt).slice(0, 10)}`]);
+  } else {
+    if (u.googleSub && u.googleSub !== p.sub) return back('This email is linked to a different Google account. Sign in with your password instead.');
+    if (u.lockedUntil && Date.now() < new Date(u.lockedUntil)) return back('Too many failed attempts. Try again in 15 minutes.');
+    if (!['active', 'unverified', 'invited'].includes(u.status)) return back('This account can’t sign in. Contact your team’s owner.');
+    const linked = !u.googleSub;
+    store.tx(d => {
+      if (u.status !== 'active') { if (u.status === 'invited' && p.name && !u.name) u.name = p.name; u.status = 'active'; d.tokens = d.tokens.filter(t => !(t.userId === u.id && (t.type === 'verify' || t.type === 'invite'))); }
+      u.googleSub = p.sub;
+    });
+    req.auditOrg = u.orgId; req.auditActor = u.email; if (linked) store.tx(() => audit(req, 'auth.google_linked', u.email));
+    if (u.mfa?.enabled) return res.redirect(302, `/app#gmfa=${mfaTicket(u.id)}`);
+  }
+  req.user = u; req.org = db().orgs.find(o => o.id === u.orgId); store.tx(() => audit(req, 'auth.login', '', 'with Google'));
+  createSession(req, res, u);
+  res.redirect(302, '/app');
+}));
+
 app.post('/api/auth/logout', (req, res) => {
   if (req.session) store.tx(d => { d.sessions = d.sessions.filter(s => s !== req.session); });
   setSessionCookie(res, '', 0); res.json({ ok: true });
@@ -350,6 +391,7 @@ app.get('/api/auth/invite-info', S.limit('invite-info', 20, 3600e3), (req, res) 
 
 app.post('/api/auth/password', auth, ah(async (req, res) => {
   const u = req.user;
+  if (!u.passHash) return fail(res, 400, 'Your account signs in with Google and has no password yet. To set one, sign out and use “Forgot password?” with your email.');
   if (!S.verifyPassword(req.body.current, u.passHash)) return fail(res, 400, 'Current password is incorrect.');
   const p = S.passwordProblem(req.body.next, u.email, u.name, req.org.name); if (p) return fail(res, 400, p);
   store.tx(() => { u.passHash = S.hashPassword(String(req.body.next)); }); killSessions(u.id, req.session.idHash); audit(req, 'auth.password_changed'); store.tx(() => {});
@@ -643,6 +685,7 @@ function signOff(req) {
   const u = req.user, b = req.body || {};
   const sig = clean(b.signature, 80).replace(/\s+/g, ' ').toLowerCase();
   if (!sig || sig !== u.name.replace(/\s+/g, ' ').trim().toLowerCase()) return `Sign by typing your full name exactly as it appears on your account (${u.name}).`;
+  if (!u.passHash) return 'Your account signs in with Google and has no password yet. To set one, sign out and use “Forgot password?” with your email.'.replace('To set one', 'To sign, set one first');
   if (!S.verifyPassword(String(b.password || '').slice(0, 200), u.passHash)) return 'Password is incorrect.';
   if (u.mfa?.enabled) {
     const step = S.verifyTotp(S.decrypt(Buffer.from(u.mfa.secret, 'base64'), 'mfa:' + u.id).toString(), clean(b.code, 6), u.mfa.lastStep ?? -1);

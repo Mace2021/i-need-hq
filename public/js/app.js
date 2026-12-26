@@ -1,7 +1,9 @@
 'use strict';
 // Team app — only reachable after sign-in. The server enforces every permission; the UI just hides what you can't use.
 {
-let ME = null, CAT = {}, DB = null, pollT = null;
+let ME = null, CAT = {}, DB = null, pollT = null, AUTHOPT = null;
+const authOptions = async () => AUTHOPT || (AUTHOPT = await api('public/auth-options').catch(() => ({ google: false })));
+const GBTN = label => `<button type="button" class="btn block gbtn" id="gGo"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg><span>${label}</span></button><div class="orline"><span>or</span></div>`;
 const catLabel = k => k === '*' ? 'All categories' : (CAT[k]?.label || k);
 /** Load the host's category list (built-in + custom); custom ones get a tag icon. */
 function setCatalog(c) { CAT = c || {}; for (const k of Object.keys(CAT)) if (!ICONS[k]) ICONS[k] = '🏷️'; }
@@ -28,6 +30,7 @@ function authView(kind, msg = '', extra = {}) {
   if (kind === 'signup') {
     box.innerHTML = head('Create a host account', 'For organizations that receive requests. You’ll be the owner and can invite your team after.') + tabs('signup') + `<form id="f" novalidate>
       <label class="f" for="sOrg">Organization name</label><input class="in" id="sOrg" maxlength="80" autocomplete="organization" required>
+      <div id="gSlot"></div>
       <label class="f" for="sName">Your name</label><input class="in" id="sName" maxlength="80" autocomplete="name" required>
       <label class="f" for="sEmail">Work email</label><input class="in" id="sEmail" type="email" maxlength="254" autocomplete="email" required>
       <label class="f" for="sPw">Password</label><input class="in" id="sPw" type="password" minlength="12" maxlength="128" autocomplete="new-password" required>
@@ -36,6 +39,11 @@ function authView(kind, msg = '', extra = {}) {
       <div class="err" id="aErr" role="alert"></div><button class="btn pri block" id="sGo" style="margin-top:14px">Create account</button></form>
       <p class="small muted" style="margin-top:12px">Free trial · one subscription per host · add team seats any time.</p>`;
     bindTabs(); Pow.start('signup'); $('#sOrg').focus();
+    authOptions().then(o => { if (!o.google || !$('#gSlot')) return;
+      $('#gSlot').innerHTML = `<div style="margin-top:12px">${GBTN('Continue with Google')}</div>`;
+      $('#gGo').addEventListener('click', () => { const org = $('#sOrg').value.trim();
+        if (org.length < 2) { $('#aErr').textContent = 'Enter your organization name first, then continue with Google.'; return $('#sOrg').focus(); }
+        location.href = '/api/auth/google/start?mode=signup&org=' + encodeURIComponent(org); }); });
     $('#f').addEventListener('submit', async e => {
       e.preventDefault(); $('#aErr').textContent = '';
       const body = { orgName: $('#sOrg').value.trim(), name: $('#sName').value.trim(), email: $('#sEmail').value.trim(), password: $('#sPw').value, website: $('#sHp').value };
@@ -55,12 +63,15 @@ function authView(kind, msg = '', extra = {}) {
     $('#resend').addEventListener('click', async () => { try { await api('auth/resend-verify', { method: 'POST', body: { email: extra.email } }); toast('If that account is waiting for confirmation, a new link is on its way.'); } catch (e) { toast(e.message); } });
   }
   if (kind === 'login') {
-    box.innerHTML = head('Response team', 'Sign in to handle requests, or create an account for your organization.') + tabs('login') + `<form id="f" novalidate>
+    box.innerHTML = head('Response team', 'Sign in to handle requests, or create an account for your organization.') + tabs('login') + `<div id="gSlot"></div><form id="f" novalidate>
       <label class="f" for="aE">Email</label><input class="in" id="aE" type="email" autocomplete="username" maxlength="254" required>
       <label class="f" for="aP">Password</label><input class="in" id="aP" type="password" autocomplete="current-password" maxlength="200" required>
       <div class="err" id="aErr" role="alert"></div><button class="btn pri block" style="margin-top:14px">Sign in</button></form>
       <div class="row" style="justify-content:space-between;margin-top:14px"><a href="#" id="forgot">Forgot password?</a><a href="/">← Back to the I Need HQ button</a></div>`;
     bindTabs(); $('#aE').focus();
+    authOptions().then(o => { if (!o.google || !$('#gSlot')) return;
+      $('#gSlot').innerHTML = `<div style="margin-top:16px">${GBTN('Sign in with Google')}</div>`;
+      $('#gGo').addEventListener('click', () => { location.href = '/api/auth/google/start?mode=login'; }); });
     $('#forgot').addEventListener('click', e => { e.preventDefault(); authView('forgot'); });
     $('#f').addEventListener('submit', async e => {
       e.preventDefault(); $('#aErr').textContent = '';
@@ -589,6 +600,9 @@ const Activity = {
 /* ============================ BOOT ============================ */
 async function handleLink() {
   // one-time links arrive in the URL fragment (never sent to servers or logs); read then strip them
+  const g = location.hash.match(/^#gerr=([^&]*)(?:&v=(login|signup))?$/), gm = location.hash.match(/^#gmfa=([\w.-]{20,400})$/);
+  if (g) { history.replaceState(null, '', '/app'); let msg = 'Google sign-in didn’t finish.'; try { msg = decodeURIComponent(g[1]).slice(0, 300); } catch {} return authView(g[2] || 'login', msg); }
+  if (gm) { history.replaceState(null, '', '/app'); return authView('mfa', '', { mfaToken: gm[1] }); }
   const m = location.hash.match(/^#(verify|invite|reset)=([\w-]{20,100})$/);
   if (!m) return false;
   {

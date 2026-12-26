@@ -293,3 +293,7 @@ body.kiosk .sitefoot{display:none}
 .guide .note.warn{background:#fff4ed;border-color:#fed7aa}
 .guide ol.steps li{display:block}
 @media (max-width:480px){.top nav{gap:0}.top nav a,.top nav button{padding:6px 7px;font-size:13px}.top .brand img{height:26px}}
+/* Continue with Google (follows Google's button guidelines: white, grey border, standard G logo) */
+.gbtn{display:flex;align-items:center;justify-content:center;gap:10px;background:#fff;color:#1f1f1f;border:1px solid #747775;font-weight:600}
+.gbtn:hover{background:#f8faff;border-color:#4b4d4f}
+.orline{display:flex;align-items:center;gap:10px;color:var(--ink2);font-size:13px;margin:14px 0 2px}.orline::before,.orline::after{content:"";flex:1;height:1px;background:var(--line)}

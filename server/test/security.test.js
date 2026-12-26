@@ -9,6 +9,7 @@ process.env.POW_BITS = '8'; process.env.POW_MIN_AGE_MS = '0';
 process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_123';
 process.env.TRIAL_SEATS = '3';
 process.env.OPERATOR_EMAIL = 'ops@example.com';
+process.env.GOOGLE_CLIENT_ID = 'cid.apps.googleusercontent.com'; process.env.GOOGLE_CLIENT_SECRET = 'gsecret';
 const { app, store, mailer, drainMail, housekeeping } = require('../app');
 const S = require('../security');
 
@@ -435,4 +436,60 @@ test('"How to use I Need HQ" page: user and host sections, linked from every pag
   for (const s of ['Submit ticket', 'Start solving', 'Mark as done', 'Email the link to your users', 'Remove a person’s details', 'Export CSV']) assert.ok(h.includes(s), s);
   assert.equal((await fetch(base + '/js/help.js')).status, 200);
   for (const p of ['/', '/app', '/track', '/privacy']) assert.match(await (await fetch(base + p)).text(), /href="\/help"/, p);
+});
+
+test('Continue with Google: PKCE + state + nonce checked; creates a host, links existing accounts, refuses tampering', async () => {
+  assert.deepEqual((await (await fetch(base + '/api/public/auth-options')).json()), { google: true });
+  const realFetch = globalThis.fetch; let claims = {}, tokenCalls = [];
+  globalThis.fetch = async (url, opts) => {
+    if (String(url) !== 'https://oauth2.googleapis.com/token') return realFetch(url, opts);
+    tokenCalls.push(Object.fromEntries(new URLSearchParams(opts.body)));
+    const enc = o => Buffer.from(JSON.stringify(o)).toString('base64url');
+    return new Response(JSON.stringify({ id_token: `${enc({ alg: 'RS256' })}.${enc(claims)}.sig` }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  try {
+    const begin = async q => { const r = await realFetch(base + '/api/auth/google/start?' + q, { redirect: 'manual' });
+      const loc = new URL(r.headers.get('location')), ck = r.headers.get('set-cookie').split(';')[0];
+      return { loc, ck, state: loc.searchParams.get('state'), nonce: loc.searchParams.get('nonce') }; };
+    const back = async (b, state = b.state, ck = b.ck) => { const r = await realFetch(`${base}/api/auth/google/callback?code=c0de&state=${state}`, { redirect: 'manual', headers: { cookie: ck } });
+      return { s: r.status, loc: r.headers.get('location'), session: (r.headers.get('set-cookie') || '').split(/,(?=\s*\w+=)/).map(c => c.trim().split(';')[0]).find(c => /^ihq_s(id)?=|sess/i.test(c) && !/=$/.test(c)) }; };
+    const good = (b, extra = {}) => ({ iss: 'https://accounts.google.com', aud: 'cid.apps.googleusercontent.com', exp: Math.floor(Date.now() / 1000) + 300, nonce: b.nonce, sub: 'g-111', email: 'gina@example.com', email_verified: true, name: 'Gina Google', ...extra });
+
+    // start sends the browser to Google with PKCE (S256), basic scopes and our callback
+    const b1 = await begin('mode=signup&org=' + encodeURIComponent('Gina Clinic'));
+    assert.equal(b1.loc.origin + b1.loc.pathname, 'https://accounts.google.com/o/oauth2/v2/auth');
+    assert.equal(b1.loc.searchParams.get('code_challenge_method'), 'S256'); assert.equal(b1.loc.searchParams.get('scope'), 'openid email profile');
+    assert.match(b1.loc.searchParams.get('redirect_uri'), /\/api\/auth\/google\/callback$/); assert.match(b1.ck, /^ihq_g=/);
+    // wrong state is refused before Google is even asked
+    assert.match((await back(b1, 'forged')).loc, /^\/app#gerr=/); assert.equal(tokenCalls.length, 0);
+    // a nonce that doesn't match, a token for another app, or an unverified email are refused
+    for (const bad of [{ nonce: 'other' }, { aud: 'someone-else' }, { email_verified: false }, { exp: 1 }, { iss: 'https://evil.example' }]) {
+      const b = await begin('mode=signup&org=Gina%20Clinic'); claims = good(b, bad);
+      const r = await back(b); assert.match(r.loc, /^\/app#gerr=/, JSON.stringify(bad)); assert.ok(!r.session);
+    }
+    assert.ok(!store.d.users.some(u => u.email === 'gina@example.com'));
+    // the real thing: creates the host (active, no password), signs in, PKCE verifier was sent
+    const b2 = await begin('mode=signup&org=Gina%20Clinic'); claims = good(b2);
+    const ok = await back(b2); assert.equal(ok.loc, '/app'); assert.ok(ok.session, 'session cookie set');
+    assert.equal(tokenCalls.at(-1).grant_type, 'authorization_code'); assert.ok(tokenCalls.at(-1).code_verifier.length >= 43);
+    const me = await (await realFetch(base + '/api/auth/me', { headers: { cookie: ok.session } })).json();
+    assert.equal(me.user.email, 'gina@example.com'); assert.equal(me.user.role, 'owner'); assert.equal(me.org.name, 'Gina Clinic'); assert.equal(me.user.google, true);
+    const gina = store.d.users.find(u => u.email === 'gina@example.com'); assert.equal(gina.passHash, null); assert.equal(gina.status, 'active');
+    // the state cookie is single-use: replaying the same callback fails
+    assert.match((await back(b2)).loc, /^\/app#gerr=/);
+    // password sign-in can't be used on a Google-only account; password change explains how to set one
+    assert.equal((await client()('POST', '/api/auth/login', { email: 'gina@example.com', password: 'Any-Password-Guess-1' })).s, 401);
+    const pw = await realFetch(base + '/api/auth/password', { method: 'POST', headers: { 'Content-Type': 'application/json', cookie: ok.session, 'x-csrf-token': me.csrf }, body: JSON.stringify({ current: 'x', next: 'Another-Long-Phrase-88' }) });
+    const pwb = await pw.json(); assert.equal(pw.status, 400, JSON.stringify(pwb)); assert.match(pwb.error, /Google/);
+    // sign in (not sign up) with an unknown Google email → sent to create an account
+    const b3 = await begin('mode=login'); claims = good(b3, { sub: 'g-222', email: 'nobody@example.com' });
+    assert.match((await back(b3)).loc, /^\/app#gerr=.*&v=signup$/);
+    // an existing password account (A's owner) links to Google on first use…
+    const b4 = await begin('mode=login'); claims = good(b4, { sub: 'g-owner-a', email: A.email });
+    const linked = await back(b4); assert.ok(linked.loc === '/app' || /^\/app#gmfa=/.test(linked.loc));
+    assert.equal(store.d.users.find(u => u.email === A.email).googleSub, 'g-owner-a');
+    // …and a different Google account with the same email is refused afterwards
+    const b5 = await begin('mode=login'); claims = good(b5, { sub: 'g-impostor', email: A.email });
+    const imp = await back(b5); assert.match(imp.loc, /^\/app#gerr=/); assert.ok(!imp.session);
+  } finally { globalThis.fetch = realFetch; }
 });

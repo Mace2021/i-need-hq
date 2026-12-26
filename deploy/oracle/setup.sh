@@ -192,7 +192,7 @@ WantedBy=timers.target
 EOF
 systemctl daemon-reload && systemctl enable --now ihq-autodeploy.timer >/dev/null
 
-say "Operator tools: ihq-email, ihq-stripe, ihq-admin"
+say "Operator tools: ihq-email, ihq-stripe, ihq-google, ihq-admin"
 cat > /usr/local/bin/ihq-admin <<'EOF2'
 #!/usr/bin/env bash
 # Pause the app while host data changes, so nothing is overwritten.
@@ -269,6 +269,34 @@ if curl -fsS http://127.0.0.1:3000/healthz >/dev/null; then echo "Stripe connect
 EOF3
 chmod 755 /usr/local/bin/ihq-stripe
 
+cat > /usr/local/bin/ihq-google <<'EOF4'
+#!/usr/bin/env bash
+# Connect "Continue with Google". The client secret is typed hidden and stored only in /etc/i-need-hq.env.
+set -e
+[ "$(id -u)" = 0 ] || { echo "Run with sudo."; exit 1; }
+URL=$(grep -E '^APP_URL=' /etc/i-need-hq.env | cut -d= -f2- | tr -d '"' || true); URL=${URL:-https://ineedhq.com}
+echo "Google sign-in setup. In Google Cloud Console > APIs & Services > Credentials, create an OAuth client ID (Web application)"
+echo "with this Authorized redirect URI:  $URL/api/auth/google/callback"
+read -rp  "Client ID (ends with .apps.googleusercontent.com): " CID
+read -rsp "Client secret (hidden; Enter alone to turn Google sign-in off): " SEC; echo
+trim() { printf '%s' "$1" | tr -d '[:space:]'; }
+CID=$(trim "$CID"); SEC=$(trim "$SEC")
+if [ -n "$SEC" ]; then case "$CID" in *.apps.googleusercontent.com) ;; *) echo "That doesn't look like a client ID (it should end with .apps.googleusercontent.com)."; exit 1;; esac; else CID=""; fi
+IHQ_C="$CID" IHQ_S="$SEC" python3 -c '
+import os
+q = lambda v: "\"" + v.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+path = "/etc/i-need-hq.env"; lines = open(path).read().splitlines()
+vals = {"GOOGLE_CLIENT_ID": q(os.environ["IHQ_C"]), "GOOGLE_CLIENT_SECRET": q(os.environ["IHQ_S"])}
+open(path, "w").write("\n".join([l for l in lines if l.split("=", 1)[0] not in vals] + [k + "=" + v for k, v in vals.items()]) + "\n")
+'
+chmod 640 /etc/i-need-hq.env; chown root:ihq /etc/i-need-hq.env
+systemctl restart i-need-hq; sleep 2
+if [ -z "$SEC" ]; then echo "Google sign-in turned off."
+elif curl -fsS http://127.0.0.1:3000/api/public/auth-options | grep -q '"google":true'; then echo "Google sign-in is on. The button now shows on the sign-in and Create host account pages."
+else echo "App didn't come back as expected. See: sudo journalctl -u i-need-hq -n 30"; fi
+EOF4
+chmod 755 /usr/local/bin/ihq-google
+
 sleep 2
 say "Done"
 curl -fsS http://127.0.0.1:3000/healthz >/dev/null && echo "App: running ✅" || { echo "App: NOT running — see: sudo journalctl -u i-need-hq -n 50"; exit 1; }
@@ -278,6 +306,7 @@ echo "HTTPS turns on automatically a few minutes after DNS points here."
 [ "${FIRST_RUN:-0}" = 1 ] && echo "IMPORTANT: back up your encryption key now:  sudo grep DATA_KEY $ENVF   (store it in a password manager)"
 echo "Set up email:      sudo ihq-email"
 echo "Set up payments:   sudo ihq-stripe"
+echo "Google sign-in:    sudo ihq-google"
 echo "Manage hosts:      sudo ihq-admin hosts"
 if git ls-remote "$REPO" >/dev/null 2>&1; then echo "Auto-update:       ON ✅ (pushes to main go live within ~2 minutes)"
 else echo "Auto-update:       needs this read-only key added to GitHub → Mace2021/i-need-hq → Settings → Deploy keys:"; echo "AUTODEPLOY_KEY: $(cat "$KEYF.pub")"; fi
