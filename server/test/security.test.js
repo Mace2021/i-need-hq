@@ -8,6 +8,7 @@ process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'ihq-test-'));
 process.env.POW_BITS = '8'; process.env.POW_MIN_AGE_MS = '0';
 process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_123';
 process.env.TRIAL_SEATS = '3';
+process.env.OPERATOR_EMAIL = 'ops@example.com';
 const { app, store, mailer, drainMail, housekeeping } = require('../app');
 const S = require('../security');
 
@@ -138,6 +139,11 @@ test('Stripe webhooks must be signed', async () => {
   const t = Math.floor(Date.now() / 1000), v1 = crypto.createHmac('sha256', 'whsec_test_123').update(`${t}.${body}`).digest('hex');
   assert.equal((await send(`t=${t},v1=${v1}`)).status, 200);
   assert.equal(store.d.orgs.find(o => o.id === B.org.id).subscription.seats, 7);
+  await drainMail();
+  const ops = mailer.sent.filter(m => m.to.includes('ops@example.com'));
+  assert.ok(ops.some(m => m.subject === `[I Need HQ] New host: ${B.org.name}` && m.text.includes(B.email)), 'operator told about the new host when it confirmed');
+  assert.ok(ops.some(m => m.subject === `[I Need HQ] New paying host: ${B.org.name}` && /7 seats/.test(m.text)), 'operator told when a host starts paying');
+  assert.ok(ops.every(m => !/req@example\.com/.test(m.text)), 'no reporter data in operator emails');
 });
 
 test('MFA (TOTP) with replay protection', async () => {

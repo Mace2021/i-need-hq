@@ -130,6 +130,7 @@ app.post('/api/billing/webhook', express.raw({ type: 'application/json', limit: 
   const o = ev.data?.object || {};
   const org = db().orgs.find(x => x.id === (o.metadata?.orgId || o.client_reference_id)) || db().orgs.find(x => x.subscription.stripeCustomerId && x.subscription.stripeCustomerId === o.customer);
   if (!org) return res.json({ received: true });
+  const wasPaying = org.subscription.plan === 'paid' && org.subscription.status === 'active';
   store.tx(() => {
     if (ev.type === 'checkout.session.completed') { org.subscription.stripeCustomerId = o.customer; org.subscription.stripeSubscriptionId = o.subscription; org.subscription.status = 'active'; org.subscription.plan = 'paid'; }
     if (/^customer\.subscription\.(created|updated)$/.test(ev.type)) billing.applySubscription(org, o);
@@ -137,6 +138,9 @@ app.post('/api/billing/webhook', express.raw({ type: 'application/json', limit: 
     if (ev.type === 'invoice.payment_failed') org.subscription.status = 'past_due';
     req.auditOrg = org.id; req.auditActor = 'stripe'; audit(req, 'billing.' + ev.type, org.subscription.stripeSubscriptionId || '');
   });
+  const s = org.subscription, isPaying = s.plan === 'paid' && s.status === 'active';
+  if (!wasPaying && isPaying) notifyOperator(`New paying host: ${org.name}`, [`${org.name} started a paid subscription.`, `${s.seats} seat${s.seats === 1 ? '' : 's'}, billed ${s.interval === 'year' ? 'yearly' : 'monthly'}.`]);
+  if (wasPaying && !isPaying) notifyOperator(`Subscription ${s.status === 'past_due' ? 'payment failed' : 'ended'}: ${org.name}`, [`${org.name}'s subscription is now ${s.status.replace('_', ' ')}.`]);
   res.json({ received: true });
 }));
 
@@ -240,6 +244,12 @@ app.post('/api/auth/signup', S.limit('signup', 5, 3600e3), humanCheck(() => 'sig
   res.json({ ok: true, verify: true });
 }));
 
+// Operator alerts: a short email to the site owner about new and paying hosts (no reporter data).
+function notifyOperator(subject, lines) {
+  if (!config.OPERATOR_EMAIL) return;
+  const total = db().orgs.length, paying = db().orgs.filter(o => o.subscription.plan === 'paid' && o.subscription.status === 'active').length;
+  queueMail(config.OPERATOR_EMAIL, simpleEmail(`[I Need HQ] ${subject}`, [...lines, `Totals: ${total} host account${total === 1 ? '' : 's'}, ${paying} paying.`]), { event: 'operator' });
+}
 function useToken(type, token) {
   const t = db().tokens.find(x => x.type === type && x.hash === S.sha256(String(token || '')) && !x.used);
   if (!t || Date.now() > new Date(t.expiresAt)) return null;
@@ -260,6 +270,7 @@ app.post('/api/auth/verify', S.limit('verify', 20, 3600e3), (req, res) => {
   const u = userById(t.userId);
   store.tx(() => { t.used = true; u.status = 'active'; });
   req.user = u; req.org = db().orgs.find(o => o.id === u.orgId); store.tx(() => audit(req, 'user.verified', u.email));
+  if (u.role === 'owner') notifyOperator(`New host: ${req.org.name}`, [`${req.org.name} just confirmed a new host account.`, `Owner: ${u.name} (${u.email})`, `Help code: ${req.org.code} · Trial ends ${String(req.org.subscription.trialEndsAt || '').slice(0, 10)}`]);
   res.json({ ok: true, csrf: createSession(req, res, u) });
 });
 

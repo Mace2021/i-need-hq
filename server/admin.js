@@ -22,7 +22,8 @@ async function main() {
   const find = c => store.d.orgs.find(o => o.code === String(c || '').toUpperCase() || o.slug === c);
   const day = 864e5;
   if (cmd === 'hosts') {
-    const rows = store.d.orgs.map(o => ({ code: o.code, name: o.name, status: o.subscription.status, seats: o.subscription.seats,
+    const rows = [...store.d.orgs].sort((x, y) => String(y.createdAt).localeCompare(String(x.createdAt))).map(o => ({ created: String(o.createdAt || '').slice(0, 10), code: o.code, name: o.name,
+      owner: (store.d.users.find(u => u.orgId === o.id && u.role === 'owner') || {}).email || '', confirmed: store.d.users.some(u => u.orgId === o.id && u.role === 'owner' && u.status === 'active') ? 'yes' : 'no', status: o.subscription.status, seats: o.subscription.seats,
       members: store.d.users.filter(u => u.orgId === o.id && u.status !== 'disabled').length,
       tickets: store.d.tickets.filter(t => t.orgId === o.id).length, trialEnds: (o.subscription.trialEndsAt || '').slice(0, 10) }));
     console.table(rows); return;
