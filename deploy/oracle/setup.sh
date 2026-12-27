@@ -264,7 +264,8 @@ out = [l for l in lines if l.split("=", 1)[0] not in vals and not l.startswith("
 open(path, "w").write("\n".join(out) + "\n")
 '
 chmod 640 /etc/i-need-hq.env; chown root:ihq /etc/i-need-hq.env
-systemctl restart i-need-hq; sleep 2
+systemctl restart i-need-hq
+for i in $(seq 1 30); do curl -fsS http://127.0.0.1:3000/healthz >/dev/null 2>&1 && break; sleep 1; done
 if curl -fsS http://127.0.0.1:3000/healthz >/dev/null; then echo "Stripe connected (${K:0:8}...). Owners can now subscribe under Billing."; else echo "App didn't restart. See: sudo journalctl -u i-need-hq -n 30"; fi
 EOF3
 chmod 755 /usr/local/bin/ihq-stripe
@@ -290,7 +291,9 @@ vals = {"GOOGLE_CLIENT_ID": q(os.environ["IHQ_C"]), "GOOGLE_CLIENT_SECRET": q(os
 open(path, "w").write("\n".join([l for l in lines if l.split("=", 1)[0] not in vals] + [k + "=" + v for k, v in vals.items()]) + "\n")
 '
 chmod 640 /etc/i-need-hq.env; chown root:ihq /etc/i-need-hq.env
-systemctl restart i-need-hq; sleep 2
+systemctl restart i-need-hq
+# give the app up to 30 seconds to come back before checking
+for i in $(seq 1 30); do curl -fsS http://127.0.0.1:3000/healthz >/dev/null 2>&1 && break; sleep 1; done
 if [ -z "$SEC" ]; then echo "Google sign-in turned off."
 elif curl -fsS http://127.0.0.1:3000/api/public/auth-options | grep -q '"google":true'; then echo "Google sign-in is on. The button now shows on the sign-in and Create host account pages."
 else echo "App didn't come back as expected. See: sudo journalctl -u i-need-hq -n 30"; fi
