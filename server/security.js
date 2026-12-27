@@ -63,6 +63,13 @@ function verifyPassword(pw, stored) {
   const calc = crypto.scryptSync(String(pw).normalize('NFKC'), Buffer.from(salt, 'base64url'), 32, { N: +N, r: +r, p: +p, maxmem: SCRYPT.maxmem });
   return crypto.timingSafeEqual(calc, Buffer.from(h, 'base64url')) && !!stored;
 }
+/** Same check without freezing the server: scrypt runs on a background thread. */
+async function verifyPasswordAsync(pw, stored) {
+  const [alg, N, r, p, salt, h] = String(stored || DUMMY_HASH).split('$');
+  if (alg !== 'scrypt') return false;
+  const calc = await new Promise((ok, no) => crypto.scrypt(String(pw).normalize('NFKC'), Buffer.from(salt, 'base64url'), 32, { N: +N, r: +r, p: +p, maxmem: SCRYPT.maxmem }, (e, k) => e ? no(e) : ok(k)));
+  return crypto.timingSafeEqual(calc, Buffer.from(h, 'base64url')) && !!stored;
+}
 const COMMON = new Set(['password', 'password1', 'password123', '123456789012', 'qwertyuiop', 'letmein', 'welcome', 'iloveyou', 'admin', 'changeme', 'ineed', 'ineedhq', 'passw0rd', 'qwerty123456', 'abc123456789', '111111111111']);
 function passwordProblem(pw, ...personal) {
   pw = String(pw || '');
@@ -172,5 +179,5 @@ function parseUpload(dataUrl, kind) {
   return { buf, mime: s.mime };
 }
 
-module.exports = { randomToken, sha256, safeEqual, encrypt, decrypt, hmac, hashPassword, verifyPassword, passwordProblem,
+module.exports = { verifyPasswordAsync, randomToken, sha256, safeEqual, encrypt, decrypt, hmac, hashPassword, verifyPassword, passwordProblem,
   newTotpSecret, verifyTotp, totpAt, issueChallenge, verifyChallenge, leadingZeroBits, hit, limit, securityHeaders, parseUpload };

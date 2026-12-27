@@ -493,3 +493,23 @@ test('Continue with Google: PKCE + state + nonce checked; creates a host, links 
     const imp = await back(b5); assert.match(imp.loc, /^\/app#gerr=/); assert.ok(!imp.session);
   } finally { globalThis.fetch = realFetch; }
 });
+
+test('storage: grouped saves, append-only activity log, survives restart, converts the old format', () => {
+  const { Store } = require('../store');
+  const { encrypt } = require('../security');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ihq-store-'));
+  const s1 = new Store(dir);
+  for (let i = 0; i < 50; i++) s1.tx(d => { d.tickets.push({ id: 'T' + i }); s1.audit({ action: 'ticket.created', target: 'T' + i }); });
+  s1.flush();
+  assert.ok(!fs.readFileSync(path.join(dir, 'audit.enc'), 'utf8').includes('ticket.created'), 'log is encrypted');
+  const s2 = new Store(dir);
+  assert.equal(s2.d.tickets.length, 50); assert.equal(s2.d.audit.length, 50); assert.ok(s2.verifyAudit(), 'hash chain intact after reload');
+  s2.tx(d => { d.audit = d.audit.filter(a => a.target !== 'T3'); s2.resealAudit(); }); s2.flush();
+  const s3 = new Store(dir); assert.equal(s3.d.audit.length, 49); assert.ok(s3.verifyAudit());
+  // old format: log stored inside db.enc
+  const old = fs.mkdtempSync(path.join(os.tmpdir(), 'ihq-old-'));
+  const tmp = new Store(old); tmp.audit({ action: 'auth.login' }); tmp.audit({ action: 'ticket.created' });
+  fs.writeFileSync(path.join(old, 'db.enc'), encrypt(Buffer.from(JSON.stringify(tmp.d)), 'db')); fs.rmSync(path.join(old, 'audit.enc'), { force: true });
+  const s4 = new Store(old); assert.equal(s4.d.audit.length, 2); assert.ok(s4.verifyAudit());
+  const s5 = new Store(old); assert.equal(s5.d.audit.length, 2, 'converted log is now in audit.enc');
+});

@@ -170,7 +170,7 @@ function loadSession(req, res, next) {
   }
   const u = userById(s.userId), org = u && db().orgs.find(o => o.id === u.orgId);
   if (!u || u.status !== 'active' || !org) return next();
-  if (t - new Date(s.lastSeen) > 60e3) store.tx(() => { s.lastSeen = now(); });
+  if (t - new Date(s.lastSeen) > 60e3) store.tx(() => { s.lastSeen = now(); }, { quiet: true });
   req.session = s; req.user = u; req.org = org;
   next();
 }
@@ -201,7 +201,7 @@ const role = (...roles) => (req, res, next) => roles.includes(req.user.role) ? n
 const activeSub = (req, res, next) => billing.isActive(req.org) ? next() : fail(res, 402, 'This host’s subscription is inactive. The owner can renew it under Billing.');
 
 // ---------------- anti-bot challenge for public forms ----------------
-app.get('/api/public/challenge', S.limit('chal', 60, 60e3), (req, res) => {
+app.get('/api/public/challenge', S.limit('chal', 240, 60e3), (req, res) => {
   const scope = String(req.query.scope || '');
   if (!/^(signup|ticket:[\w-]{1,60})$/.test(scope)) return fail(res, 400, 'Bad scope');
   res.json(S.issueChallenge(scope));
@@ -279,15 +279,16 @@ app.post('/api/auth/verify', S.limit('verify', 20, 3600e3), (req, res) => {
   res.json({ ok: true, csrf: createSession(req, res, u) });
 });
 
-const loginLimiterIp = S.limit('login-ip', 30, 15 * 60e3);
+// Limits per network address are sized for a whole office sharing one address; per-account limits stop password guessing.
+const loginLimiterIp = S.limit('login-ip', 150, 15 * 60e3);
 const loginLimiterAcct = S.limit('login-acct', 10, 15 * 60e3, req => normEmail(req.body?.email));
 function mfaTicket(userId) { const body = Buffer.from(JSON.stringify({ u: userId, e: Date.now() + 5 * 60e3 })).toString('base64url'); return `${body}.${S.hmac('mfa.' + body)}`; }
 function readMfaTicket(tk) { const [b, m] = String(tk || '').split('.'); if (!b || !m || !S.safeEqual(m, S.hmac('mfa.' + b))) return null; const j = JSON.parse(Buffer.from(b, 'base64url')); return Date.now() < j.e ? j.u : null; }
 
-app.post('/api/auth/login', loginLimiterIp, loginLimiterAcct, (req, res) => {
+app.post('/api/auth/login', loginLimiterIp, loginLimiterAcct, ah(async (req, res) => {
   const email = normEmail(req.body.email), pw = String(req.body.password || '').slice(0, 200);
   const u = db().users.find(x => x.email === email);
-  const ok = S.verifyPassword(pw, u?.passHash); // always runs scrypt, so timing doesn't reveal whether the email exists
+  const ok = await S.verifyPasswordAsync(pw, u?.passHash); // always runs scrypt, so timing doesn't reveal whether the email exists
   const generic = 'Email or password is incorrect.';
   if (!u) return fail(res, 401, generic);
   if (u.lockedUntil && Date.now() < new Date(u.lockedUntil)) return fail(res, 423, 'Too many failed attempts. Try again in 15 minutes or reset your password.');
@@ -301,7 +302,7 @@ app.post('/api/auth/login', loginLimiterIp, loginLimiterAcct, (req, res) => {
   if (u.mfa?.enabled) return res.json({ mfaRequired: true, mfaToken: mfaTicket(u.id) });
   req.user = u; req.org = db().orgs.find(o => o.id === u.orgId); store.tx(() => audit(req, 'auth.login'));
   res.json({ ok: true, csrf: createSession(req, res, u) });
-});
+}));
 
 app.post('/api/auth/mfa/verify', S.limit('mfa', 10, 15 * 60e3), (req, res) => {
   const u = userById(readMfaTicket(req.body.mfaToken));
@@ -315,13 +316,13 @@ app.post('/api/auth/mfa/verify', S.limit('mfa', 10, 15 * 60e3), (req, res) => {
 
 // ---- Continue with Google ----
 app.get('/api/public/auth-options', (req, res) => res.json({ google: google.ready() }));
-app.get('/api/auth/google/start', S.limit('google', 30, 3600e3), (req, res) => {
+app.get('/api/auth/google/start', S.limit('google', 150, 3600e3), (req, res) => {
   if (!google.ready()) return res.redirect(302, '/app#gerr=' + encodeURIComponent('Google sign-in isn’t available yet.'));
   const mode = req.query.mode === 'signup' ? 'signup' : 'login', orgName = clean(req.query.org, 80);
   if (mode === 'signup' && orgName.length < 2) return res.redirect(302, '/app#signup');
   google.start(res, { mode, orgName });
 });
-app.get('/api/auth/google/callback', S.limit('google-cb', 30, 3600e3), ah(async (req, res) => {
+app.get('/api/auth/google/callback', S.limit('google-cb', 150, 3600e3), ah(async (req, res) => {
   const back = (msg, view = 'login') => res.redirect(302, `/app#gerr=${encodeURIComponent(msg)}&v=${view}`);
   let g; try { g = await google.finish(req, res); } catch (e) { return back(e.message); }
   const { profile: p, mode, orgName } = g;
@@ -428,19 +429,19 @@ app.get('/api/auth/sessions', auth, (req, res) => {
 });
 
 // ======================= PUBLIC (requesters) =======================
-app.get('/api/public/code/:code', S.limit('code', 20, 10 * 60e3), (req, res) => {
+app.get('/api/public/code/:code', S.limit('code', 100, 10 * 60e3), (req, res) => {
   const c = String(req.params.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
   const org = c.length === 6 && db().orgs.find(o => o.code === c);
   if (!org) return fail(res, 404, 'We couldn’t find that help code. Check it and try again.');
   res.json({ slug: org.slug, name: org.name });
 });
-app.get('/api/public/org/:slug', S.limit('org', 120, 60e3), (req, res) => {
+app.get('/api/public/org/:slug', S.limit('org', 600, 60e3), (req, res) => {
   const org = orgBySlug(req.params.slug); if (!org) return fail(res, 404, 'This help page doesn’t exist.');
   res.json({ id: org.id, name: org.name, slug: org.slug, code: org.code, active: billing.isActive(org),
     categories: org.categories.filter(k => catalog(org)[k]).map(k => ({ key: k, label: catalog(org)[k].label, subs: catalog(org)[k].subs, custom: !CATEGORIES[k] })) });
 });
 
-app.post('/api/public/org/:slug/tickets', S.limit('ticket-ip', 30, 10 * 60e3), S.limit('ticket-org', 300, 3600e3, req => req.params.slug),
+app.post('/api/public/org/:slug/tickets', S.limit('ticket-ip', 100, 10 * 60e3), S.limit('ticket-org', 300, 3600e3, req => req.params.slug),
   (req, res, next) => { const org = orgBySlug(req.params.slug); if (!org) return fail(res, 404, 'Not found'); if (!billing.isActive(org)) return fail(res, 402, 'This help page is temporarily unavailable.'); req.org = org; next(); },
   humanCheck(req => 'ticket:' + req.org.id), ah(async (req, res) => {
   const b = req.body, org = req.org;
@@ -478,7 +479,7 @@ app.post('/api/public/org/:slug/tickets', S.limit('ticket-ip', 30, 10 * 60e3), S
   res.status(201).json({ id: ticket.id, trackCode: code });
 }));
 
-app.get('/api/public/org/:slug/duplicates', S.limit('dup', 30, 60e3), (req, res) => {
+app.get('/api/public/org/:slug/duplicates', S.limit('dup', 120, 60e3), (req, res) => {
   const org = orgBySlug(req.params.slug); if (!org) return res.json([]);
   const sub = clean(req.query.sub, 60), loc = clean(req.query.location, 120).toLowerCase();
   res.json(db().tickets.filter(t => t.orgId === org.id && t.status !== 'complete' && t.sub === sub && t.location.toLowerCase() === loc)
@@ -500,7 +501,7 @@ function findByCode(code) {
   const h = trackHash(code);
   return db().tickets.find(t => S.safeEqual(t.trackHash, h) || t.watchers.some(w => S.safeEqual(w.trackHash, h)));
 }
-app.post('/api/public/track', S.limit('track', 20, 15 * 60e3), (req, res) => {
+app.post('/api/public/track', S.limit('track', 100, 15 * 60e3), (req, res) => {
   const t = findByCode(req.body.code); if (!t) return fail(res, 404, 'We couldn’t find a ticket with that tracking code.');
   res.json({ ...publicTicket(t), org: db().orgs.find(o => o.id === t.orgId)?.name, canRate: S.safeEqual(t.trackHash, trackHash(req.body.code)) });
 });
@@ -512,6 +513,20 @@ app.post('/api/public/rate', S.limit('rate', 10, 15 * 60e3), (req, res) => {
 });
 
 // ======================= TEAM: tickets =======================
+// The portal asks every 15 seconds. When nothing has changed since this person's last copy, answer "not modified"
+// straight away instead of rebuilding the list (that's most refreshes).
+const ticketsSeen = new Map(); // userId → { rev, etag }
+app.get('/api/tickets', auth, (req, res, next) => {
+  const seen = ticketsSeen.get(req.user.id), inm = req.get('if-none-match');
+  if (seen && seen.rev === store.rev && inm && inm === seen.etag) { res.set('ETag', seen.etag); res.set('Cache-Control', 'private, no-cache'); return res.status(304).end(); }
+  const rev = store.rev, json = res.json.bind(res);
+  res.json = body => { const s = JSON.stringify(body), etag = 'W/"' + S.sha256(s).slice(0, 24) + '"';
+    if (ticketsSeen.size > 5000) ticketsSeen.clear();
+    ticketsSeen.set(req.user.id, { rev, etag }); res.set('ETag', etag); res.set('Cache-Control', 'private, no-cache');
+    if (inm === etag) return res.status(304).end();
+    return res.type('json').send(s); };
+  next();
+});
 app.get('/api/tickets', auth, (req, res) => {
   const visible = db().tickets.filter(t => canSee(req.user, t)), ids = new Set(visible.map(t => t.id));
   res.json({
