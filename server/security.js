@@ -141,7 +141,8 @@ function securityHeaders(req, res, next) {
     'Content-Security-Policy': [
       "default-src 'self'", "script-src 'self'", "style-src 'self'", "style-src-attr 'unsafe-inline'",
       "img-src 'self' data: blob:", "media-src 'self' data: blob:", "font-src 'self'", "connect-src 'self'",
-      "worker-src 'self' blob:", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
+      "worker-src 'self' blob:", "frame-src https://www.loom.com", // tutorial videos on /help, loaded only when someone presses play
+      "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
       ...(config.PROD ? ['upgrade-insecure-requests'] : []),
     ].join('; '),
     'X-Content-Type-Options': 'nosniff',
