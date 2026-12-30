@@ -314,3 +314,4 @@ body.kiosk .sitefoot{display:none}
 .guide .chapters button.on{background:var(--blue);color:#fff}.guide .chapters button.on .ct{color:#fff}
 .guide .chapters .ct{font-variant-numeric:tabular-nums;color:var(--blue);font-weight:700;min-width:38px}
 @media (max-width:760px){.guide .walkgrid{grid-template-columns:1fr}.guide .chapters{max-height:none}}
+.guide .clip{margin:12px 0 8px}.guide .clip video{width:100%;aspect-ratio:16/9;border-radius:12px;background:#011C55;display:block}.guide .clip figcaption{margin-top:6px}

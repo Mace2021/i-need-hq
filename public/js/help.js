@@ -12,15 +12,6 @@
   document.querySelector('.gtabs').addEventListener('keydown', e => { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { const k = tabs.user.getAttribute('aria-selected') === 'true' ? 'host' : 'user'; show(k, true); tabs[k].focus(); } });
   addEventListener('hashchange', fromHash); fromHash();
 })();
-// Tutorial videos: nothing loads from Loom until someone presses play.
-document.querySelectorAll('.vid[data-loom]').forEach(box => box.querySelector('.vidplay').addEventListener('click', () => {
-  const id = box.dataset.loom; if (!/^[a-f0-9]{32}$/.test(id)) return;
-  const f = document.createElement('iframe');
-  f.src = `https://www.loom.com/embed/${id}?autoplay=1&hide_owner=true&hide_share=true&hide_title=true`;
-  f.title = box.dataset.title || 'Tutorial video'; f.allow = 'autoplay; fullscreen; picture-in-picture'; f.allowFullscreen = true; f.loading = 'lazy';
-  f.referrerPolicy = 'strict-origin-when-cross-origin';
-  box.replaceChildren(f); f.focus();
-}));
 // Full walkthrough: chapter buttons jump the video; the current chapter is highlighted while it plays.
 (() => {
   const v = document.getElementById('walkV'); if (!v) return;
