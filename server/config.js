@@ -45,15 +45,66 @@ const config = {
   MAX_SEATS: +env.MAX_SEATS || 500,
 };
 
+// Built-in categories. "group" organizes the host's picker; "starter" ones are on for a new organization (hosts switch on more
+// under Team → Help page categories). Keys never change once used: tickets, QR codes and team assignments refer to them.
+const CATEGORY_GROUPS = ['Everyday', 'Offices & IT', 'Property & landlords', 'Facilities & grounds', 'Utilities & public works',
+  'Healthcare', 'Hotels & retail', 'Schools', 'Industrial & warehouse', 'Restaurants & food service'];
 const CATEGORIES = {
-  tech:     { label: 'Tech', subs: ['Computer', 'Network / Wi-Fi', 'Printer', 'Email', 'Phone', 'Software / App', 'Account / Password', 'Projector / AV', 'Other tech'] },
-  building: { label: 'Building', subs: ['Electrical', 'Plumbing / Leak', 'Heating / Cooling', 'Lighting', 'Doors / Locks', 'Elevator', 'Ceiling / Roof', 'Pests', 'Other building'] },
-  room:     { label: 'Office / Room', subs: ['Furniture', 'Supplies', 'Room temperature', 'Noise', 'Display / Whiteboard', 'Keys / Access card', 'Room setup', 'Other room'] },
-  cleaning: { label: 'Cleaning', subs: ['Spill', 'Restroom', 'Trash', 'Floors', 'Windows', 'Other cleaning'] },
-  safety:   { label: 'Safety', subs: ['Trip / Fall hazard', 'First aid', 'Fire equipment', 'Security concern', 'Broken glass', 'Other safety'] },
-  admin:    { label: 'Admin / HR', subs: ['General request', 'Question', 'Payroll', 'Onboarding', 'Other admin'] },
-  other:    { label: 'Something else', subs: ['General'] },
+  // Everyday (the starter set)
+  tech:      { label: 'Tech', icon: '💻', group: 'Everyday', starter: true, subs: ['Computer', 'Network / Wi-Fi', 'Printer', 'Email', 'Phone', 'Software / App', 'Account / Password', 'Projector / AV', 'Monitor / Keyboard / Mouse', 'Other tech'] },
+  building:  { label: 'Building', icon: '🏢', group: 'Everyday', starter: true, subs: ['Electrical', 'Plumbing / Leak', 'Heating / Cooling', 'Lighting', 'Doors / Locks', 'Elevator', 'Ceiling / Roof', 'Walls / Paint', 'Windows', 'Pests', 'Other building'] },
+  room:      { label: 'Office / Room', icon: '🚪', group: 'Everyday', starter: true, subs: ['Furniture', 'Supplies', 'Room temperature', 'Noise', 'Display / Whiteboard', 'Keys / Access card', 'Room setup', 'Other room'] },
+  cleaning:  { label: 'Cleaning', icon: '🧽', group: 'Everyday', starter: true, subs: ['Spill', 'Restroom', 'Trash / Recycling', 'Floors / Carpet', 'Windows', 'Odor', 'Deep clean request', 'Other cleaning'] },
+  safety:    { label: 'Safety', icon: '⚠️', group: 'Everyday', starter: true, subs: ['Trip / Fall hazard', 'First aid', 'Fire equipment', 'Security concern', 'Broken glass', 'Blocked exit', 'Chemical spill', 'Other safety'] },
+  admin:     { label: 'Admin / HR', icon: '🗂', group: 'Everyday', starter: true, subs: ['General request', 'Question', 'Payroll', 'Benefits', 'Onboarding', 'Time off', 'Other admin'] },
+
+  // Offices & IT
+  access:    { label: 'Accounts & Security', icon: '🔐', group: 'Offices & IT', subs: ['Password reset', 'New account', 'Access request', 'Two-step / Authenticator', 'Phishing email', 'Suspicious activity', 'Lost / Stolen device', 'Offboarding', 'Other security'] },
+  av:        { label: 'Meetings & AV', icon: '🎥', group: 'Offices & IT', subs: ['Video call (Zoom / Teams / Meet)', 'Projector', 'TV / Display', 'Microphone / Speakers', 'Camera', 'Conference room booking', 'Event AV', 'Other AV'] },
+  hardware:  { label: 'Devices & Equipment', icon: '🖥️', group: 'Offices & IT', subs: ['New laptop / computer', 'Mobile phone', 'Tablet', 'Docking station', 'Headset', 'Printer / Scanner', 'Equipment loan', 'Repair', 'Other device'] },
+  supplies:  { label: 'Supplies & Orders', icon: '📦', group: 'Offices & IT', subs: ['Office supplies', 'Printer toner / Paper', 'Cleaning supplies', 'Safety gear (PPE)', 'Equipment request', 'Order status', 'Other supplies'] },
+  mail:      { label: 'Mail & Deliveries', icon: '📬', group: 'Offices & IT', subs: ['Package missing', 'Package pickup', 'Outgoing shipment', 'Courier', 'Mailroom', 'Other mail'] },
+  finance:   { label: 'Finance & Purchasing', icon: '💳', group: 'Offices & IT', subs: ['Purchase request', 'Invoice', 'Expense / Reimbursement', 'Vendor setup', 'Company card', 'Budget question', 'Other finance'] },
+  kitchen:   { label: 'Kitchen & Break Room', icon: '☕', group: 'Offices & IT', subs: ['Refrigerator', 'Microwave', 'Coffee machine', 'Dishwasher', 'Water cooler / Fountain', 'Vending machine', 'Supplies', 'Other kitchen'] },
+  moves:     { label: 'Moves & Event Setup', icon: '🪑', group: 'Offices & IT', subs: ['Desk move', 'Furniture move', 'New hire desk setup', 'Event setup', 'Signage', 'Storage', 'Other move'] },
+
+  // Property & landlords
+  unit:      { label: 'Apartment / Unit', icon: '🏠', group: 'Property & landlords', subs: ['Appliance', 'Plumbing / Leak', 'Toilet / Drain clog', 'Water heater / No hot water', 'Heating / Cooling', 'Electrical / Outlets', 'Doors / Windows / Locks', 'Smoke / CO detector', 'Mold / Moisture', 'Pests', 'Flooring', 'Other unit'] },
+  tenant:    { label: 'Tenants & Leasing', icon: '📝', group: 'Property & landlords', subs: ['Lease question', 'Rent / Payment question', 'Move-in', 'Move-out', 'Lockout / Keys', 'Noise complaint', 'Neighbor issue', 'Packages', 'Other tenant'] },
+  amenities: { label: 'Shared Areas & Amenities', icon: '🏊', group: 'Property & landlords', subs: ['Pool / Spa', 'Gym', 'Laundry room', 'Hallway / Stairwell', 'Lobby', 'Elevator', 'Trash / Dumpster area', 'Mailboxes', 'Other amenity'] },
+
+  // Facilities & grounds
+  grounds:   { label: 'Grounds & Outdoors', icon: '🌳', group: 'Facilities & grounds', subs: ['Landscaping / Lawn', 'Trees', 'Irrigation / Sprinklers', 'Outdoor lighting', 'Sidewalk / Walkway', 'Snow / Ice', 'Fence / Gate', 'Playground', 'Graffiti', 'Other outdoors'] },
+  parking:   { label: 'Parking & Vehicles', icon: '🚗', group: 'Facilities & grounds', subs: ['Parking space', 'Gate / Barrier arm', 'Parking permit', 'Abandoned vehicle', 'Towing request', 'EV charger', 'Fleet vehicle problem', 'Parking lot lighting', 'Other parking'] },
+  secure:    { label: 'Security & Access Control', icon: '🛡️', group: 'Facilities & grounds', subs: ['Badge / Access card', 'Door won’t lock', 'Door propped open', 'Camera / CCTV', 'Alarm', 'Visitor access', 'Lost & found', 'Suspicious person (call 911 if danger)', 'Other security'] },
+  accessible:{ label: 'Accessibility', icon: '♿', group: 'Facilities & grounds', subs: ['Ramp / Entrance', 'Automatic door', 'Elevator access', 'Accessible restroom', 'Accessible parking', 'Signage / Braille', 'Hearing loop / Assistive listening', 'Other accessibility'] },
+  environment:{ label: 'Air, Water & Environment', icon: '🌿', group: 'Facilities & grounds', subs: ['Air quality / Odor', 'Mold', 'Drinking water quality', 'Asbestos / Lead concern', 'Hazardous material', 'Recycling / Composting', 'Noise', 'Other environment'] },
+
+  // Utilities & public works
+  utilities: { label: 'Utilities', icon: '⚡', group: 'Utilities & public works', subs: ['Power outage', 'Water outage', 'Low water pressure', 'Gas smell (leave, then call your gas company)', 'Sewer backup', 'Meter / Reading', 'Internet / Cable outage', 'Billing question', 'Other utility'] },
+  streets:   { label: 'Streets & Public Works', icon: '🚧', group: 'Utilities & public works', subs: ['Pothole', 'Streetlight out', 'Traffic signal', 'Sidewalk damage', 'Storm drain / Flooding', 'Fallen tree / Debris', 'Illegal dumping', 'Missed trash pickup', 'Graffiti', 'Other street'] },
+
+  // Healthcare
+  medequip:  { label: 'Medical Equipment', icon: '🩺', group: 'Healthcare', subs: ['Monitor / Device', 'Bed / Stretcher', 'Wheelchair', 'Infusion pump', 'Supplies restock', 'Sterilization', 'Other equipment'] },
+  patient:   { label: 'Patient Room', icon: '🛏️', group: 'Healthcare', subs: ['Call button', 'Bed controls', 'TV / Phone', 'Room temperature', 'Cleaning needed', 'Lighting', 'Other patient room'] },
+
+  // Hotels & retail
+  guest:     { label: 'Guest Room', icon: '🛎️', group: 'Hotels & retail', subs: ['Housekeeping', 'Towels / Linens', 'Toiletries / Amenities', 'TV / Wi-Fi', 'Heating / Cooling', 'Noise', 'Key card', 'Minibar', 'Other guest request'] },
+  store:     { label: 'Store & Checkout', icon: '🛒', group: 'Hotels & retail', subs: ['Register / POS', 'Card reader', 'Barcode scanner', 'Price / Label', 'Shelving / Display', 'Stock / Restock', 'Fitting room', 'Other store'] },
+
+  // Schools
+  classroom: { label: 'Classroom', icon: '🎓', group: 'Schools', subs: ['Smartboard / Projector', 'Student devices', 'Desks / Chairs', 'Room temperature', 'Supplies', 'Lockers', 'Bell / PA system', 'Other classroom'] },
+
+  // Industrial & warehouse
+  machines:  { label: 'Machines & Production', icon: '⚙️', group: 'Industrial & warehouse', subs: ['Machine down', 'Machine fault / Error', 'Tools', 'Calibration', 'Preventive maintenance', 'Compressed air', 'Quality issue', 'Other machine'] },
+  warehouse: { label: 'Warehouse & Shipping', icon: '🏭', group: 'Industrial & warehouse', subs: ['Forklift / Pallet jack', 'Conveyor', 'Racking / Shelving', 'Dock door', 'Damaged goods', 'Shipping label / Scanner', 'Inventory count', 'Other warehouse'] },
+
+  // Restaurants & food service
+  foodservice:{ label: 'Commercial Kitchen', icon: '🍳', group: 'Restaurants & food service', subs: ['Walk-in cooler / Freezer', 'Oven / Range', 'Fryer', 'Hood / Ventilation', 'Ice machine', 'Dish machine', 'Grease trap', 'Food safety concern', 'Other kitchen equipment'] },
+
+  other:     { label: 'Something else', icon: '✨', group: 'Everyday', starter: true, subs: ['General'] },
 };
+const STARTER_CATEGORIES = Object.keys(CATEGORIES).filter(k => CATEGORIES[k].starter);
 const WHEN = ['Just now', 'Earlier today', 'Yesterday', 'This week', 'Longer ago'];
 const SLA_HOURS = { high: 4, medium: 24, low: 72 };
 const ROLES = ['owner', 'admin', 'responder'];
@@ -68,4 +119,4 @@ function assertProductionConfig() {
   if (missing.length) { console.error('Refusing to start in production. Fix:\n  - ' + missing.join('\n  - ')); process.exit(1); }
 }
 
-module.exports = { config, CATEGORIES, WHEN, SLA_HOURS, ROLES, assertProductionConfig };
+module.exports = { config, CATEGORIES, CATEGORY_GROUPS, STARTER_CATEGORIES, WHEN, SLA_HOURS, ROLES, assertProductionConfig };

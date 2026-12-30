@@ -522,3 +522,21 @@ test('tutorial videos: served from the media folder with seeking (range requests
   assert.equal(part.status, 206); assert.equal((await part.arrayBuffer()).byteLength, 1000);
   for (const p of ['/media/missing.mp4', '/media/..%2fdb.enc', '/media/.hidden']) assert.ok([403, 404].includes((await fetch(base + p)).status), p);
 });
+
+test('categories: industry library, starter set for new hosts, hosts switch more on, "Something else" stays last', async () => {
+  const { CATEGORIES, CATEGORY_GROUPS, STARTER_CATEGORIES } = require('../config');
+  assert.ok(Object.keys(CATEGORIES).length >= 30); assert.ok(CATEGORY_GROUPS.length >= 8);
+  for (const [k, c] of Object.entries(CATEGORIES)) { assert.ok(c.label && c.icon && c.subs.length >= 1 && CATEGORY_GROUPS.includes(c.group), k); assert.equal(new Set(c.subs).size, c.subs.length, k + ' has duplicate issues'); }
+  assert.deepEqual(STARTER_CATEGORIES, ['tech', 'building', 'room', 'cleaning', 'safety', 'admin', 'other']);
+  const me = await A.c('GET', '/api/auth/me'); assert.ok(me.b.groups.includes('Property & landlords')); assert.equal(me.b.catalog.unit.label, 'Apartment / Unit');
+  // switch on Apartment / Unit and Utilities (sent with "Something else" in the middle)
+  const before = me.b.org.categories;
+  const r = await A.c('PATCH', '/api/org', { categories: [...before.filter(k => k !== 'other'), 'other', 'unit', 'utilities'] });
+  assert.equal(r.s, 200); assert.equal(r.b.categories.at(-1), 'other');
+  const pub = await (await fetch(`${base}/api/public/org/${A.org.slug}`)).json();
+  const unit = pub.categories.find(c => c.key === 'unit');
+  assert.equal(unit.icon, '🏠'); assert.ok(unit.subs.includes('Water heater / No hot water')); assert.equal(pub.categories.at(-1).key, 'other');
+  const t = await ticket(A.org.slug, A.org.id, { category: 'unit', sub: 'Smoke / CO detector', location: 'Unit 4B' });
+  assert.equal(t.s, 201);
+  await A.c('PATCH', '/api/org', { categories: before });
+});

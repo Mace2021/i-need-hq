@@ -6,7 +6,7 @@ const authOptions = async () => AUTHOPT || (AUTHOPT = await api('public/auth-opt
 const GBTN = label => `<button type="button" class="btn block gbtn" id="gGo"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg><span>${label}</span></button><div class="orline"><span>or</span></div>`;
 const catLabel = k => k === '*' ? 'All categories' : (CAT[k]?.label || k);
 /** Load the host's category list (built-in + custom); custom ones get a tag icon. */
-function setCatalog(c) { CAT = c || {}; for (const k of Object.keys(CAT)) if (!ICONS[k]) ICONS[k] = '🏷️'; }
+function setCatalog(c) { CAT = c || {}; for (const k of Object.keys(CAT)) ICONS[k] = CAT[k].icon || ICONS[k] || '🏷️'; }
 const show = id => $$('.view').forEach(v => v.classList.toggle('on', v.id === id));
 const isStaff = () => ME && ['owner', 'admin'].includes(ME.user.role);
 const isOwner = () => ME?.user.role === 'owner';
@@ -359,6 +359,16 @@ async function copy(text) { try { await navigator.clipboard.writeText(text); toa
 /* ============================ TEAM ============================ */
 const catBoxes = (name, selected, allowAll = true) => `<div class="catpick">${allowAll ? `<label><input type="checkbox" name="${name}" value="*" ${selected.includes('*') ? 'checked' : ''}> All categories</label>` : ''}${ME.org.categories.map(k => `<label><input type="checkbox" name="${name}" value="${esc(k)}" ${selected.includes(k) ? 'checked' : ''}> ${ICONS[k] || ''} ${esc(catLabel(k))}</label>`).join('')}</div>`;
 const picked = name => $$(`input[name="${name}"]:checked`).map(i => i.value);
+/** The host's category picker, grouped by kind of organization (Everyday is open; other groups open when they have something on). */
+function catGroups() {
+  const on = new Set(ME.org.categories), custom = new Set(ME.org.custom || []);
+  const box = k => `<label data-find="${esc((catLabel(k) + ' ' + (CAT[k].subs || []).join(' ')).toLowerCase())}"><input type="checkbox" name="orgcat" value="${esc(k)}" ${on.has(k) ? 'checked' : ''}> ${ICONS[k] || ''} ${esc(catLabel(k))}${custom.has(k) ? ` <button type="button" class="linkbtn" data-delcat="${esc(k)}" aria-label="Delete ${esc(catLabel(k))}">✕</button>` : ''}</label>`;
+  const groups = [...(ME.groups || []), 'Your own'];
+  const of = g => Object.keys(CAT).filter(k => g === 'Your own' ? custom.has(k) : !custom.has(k) && (CAT[k].group || 'Everyday') === g);
+  return groups.map(g => { const ks = of(g); if (!ks.length) return '';
+    const n = ks.filter(k => on.has(k)).length;
+    return `<details class="catgroup" ${g === 'Everyday' || n ? 'open' : ''}><summary>${esc(g)} <span class="muted small" data-count="${ks.length}">${n ? `${n} on` : `${ks.length} available`}</span></summary><div class="catpick">${ks.map(box).join('')}</div></details>`; }).join('');
+}
 const Team = {
   async open() {
     let T; try { T = await call('team'); } catch (e) { $('#v-team').innerHTML = `<div class="note bad">${esc(e.message)}</div>`; return; }
@@ -368,7 +378,8 @@ const Team = {
         <div class="card pad"><h3>Seats</h3><div class="seatbar"><i style="width:${pct}%"></i></div><b>${T.seatsUsed} of ${T.seats} seats used</b>
           <p class="small muted">Every active or invited member (including the owner) uses one seat. ${isOwner() ? '<a href="#billing">Add seats under Billing</a>.' : 'Ask the owner for more seats.'}</p>
           <h3 style="margin-top:18px">Help page categories</h3><p class="small muted">Requesters only see the categories you turn on.</p>
-          <div class="catpick">${Object.keys(CAT).map(k => `<label><input type="checkbox" name="orgcat" value="${esc(k)}" ${ME.org.categories.includes(k) ? 'checked' : ''}> ${ICONS[k] || ''} ${esc(catLabel(k))}${(ME.org.custom || []).includes(k) ? ` <button type="button" class="linkbtn" data-delcat="${esc(k)}" aria-label="Delete ${esc(catLabel(k))}">✕</button>` : ''}</label>`).join('')}</div>
+          <input class="in" id="catFind" type="search" placeholder="Find a category, e.g. parking, unit, printer" aria-label="Find a category" style="margin:8px 0">
+          ${catGroups()}
           <button class="btn sm" id="saveCats" style="margin-top:10px">Save categories</button>
           <form class="row" id="addCatF" style="margin-top:12px;gap:8px"><label class="sr" for="addCat">New custom category</label><input class="in" id="addCat" maxlength="40" placeholder="Add a custom category, e.g. Kitchen" style="flex:1;min-width:180px"><button class="btn sm">＋ Add</button></form></div>
         <form class="card pad" id="invForm" novalidate><h3>Invite a team member</h3>
@@ -390,6 +401,9 @@ const Team = {
     $$('[data-delcat]').forEach(b => b.addEventListener('click', async e => { e.preventDefault(); const k = b.dataset.delcat;
       if (!confirm(`Delete the “${catLabel(k)}” category? It disappears from your help page and team assignments. Existing tickets keep their label.`)) return;
       try { const r = await call('org/categories/' + encodeURIComponent(k), { method: 'DELETE', body: {} }); ME.org = r.org; setCatalog({ ...r.catalog }); toast('Category deleted'); this.open(); } catch (err) { toast(err.message); } }));
+    $$('.catgroup').forEach(g => g.addEventListener('change', () => { const sp = g.querySelector('[data-count]'), n = g.querySelectorAll('input[name="orgcat"]:checked').length; sp.textContent = n ? `${n} on` : `${sp.dataset.count} available`; }));
+    $('#catFind')?.addEventListener('input', e => { const q = e.target.value.trim().toLowerCase();
+      $$('.catgroup').forEach(g => { let any = false; g.querySelectorAll('label[data-find]').forEach(l => { const hit = !q || l.dataset.find.includes(q); l.hidden = !hit; any ||= hit; }); g.hidden = !any; if (q && any) g.open = true; }); });
     $('#saveCats').addEventListener('click', async () => { const c = picked('orgcat'); if (!c.length) return toast('Keep at least one category on.'); try { ME.org = await call('org', { method: 'PATCH', body: { categories: c } }); toast('Help page updated'); } catch (e) { toast(e.message); } });
     $('#invForm').addEventListener('submit', async e => {
       e.preventDefault(); $('#iErr').textContent = '';

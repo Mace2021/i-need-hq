@@ -315,3 +315,5 @@ body.kiosk .sitefoot{display:none}
 .guide .chapters .ct{font-variant-numeric:tabular-nums;color:var(--blue);font-weight:700;min-width:38px}
 @media (max-width:760px){.guide .walkgrid{grid-template-columns:1fr}.guide .chapters{max-height:none}}
 .guide .clip{margin:12px 0 8px}.guide .clip video{width:100%;aspect-ratio:16/9;border-radius:12px;background:#011C55;display:block}.guide .clip figcaption{margin-top:6px}
+.catgroup{border:1px solid var(--line);border-radius:12px;padding:8px 12px;margin:8px 0;background:#fff}
+.catgroup summary{cursor:pointer;font-weight:700;padding:2px 0}.catgroup .catpick{margin-top:8px}

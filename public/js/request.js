@@ -367,7 +367,7 @@ const Org = {
   async load(sl) {
     try { ORG = await api('public/org/' + encodeURIComponent(sl)); } catch { ORG = null; return false; }
     slug = ORG.slug; CATS = Object.fromEntries(ORG.categories.map(c => [c.key, c]));
-    for (const c of ORG.categories) if (!ICONS[c.key]) ICONS[c.key] = '🏷️';
+    for (const c of ORG.categories) ICONS[c.key] = c.icon || ICONS[c.key] || '🏷️';
     if (!kiosk) store.set('ihq.org', { slug: ORG.slug, name: ORG.name });
     document.title = `${ORG.name} · I Need HQ`; $('#orgName').textContent = ORG.name; this.chip();
     return true;

@@ -3,7 +3,7 @@ const path = require('path');
 const crypto = require('crypto');
 const express = require('express');
 const QRCode = require('qrcode');
-const { config, CATEGORIES, WHEN, SLA_HOURS } = require('./config');
+const { config, CATEGORIES, CATEGORY_GROUPS, STARTER_CATEGORIES, WHEN, SLA_HOURS } = require('./config');
 const S = require('./security');
 const { Store } = require('./store');
 const { Mailer, ticketEmail, simpleEmail, hostAlertEmail, helpLinkEmail } = require('./mailer');
@@ -109,10 +109,11 @@ function teamTicket(t) {
 }
 /** Built-in categories plus the host's own custom ones (e.g. "Kitchen"). */
 const catalog = org => ({ ...CATEGORIES, ...(org.customCats || {}) });
+const lastOther = keys => [...keys.filter(k => k !== 'other'), ...keys.filter(k => k === 'other')]; // "Something else" always comes last
 const MAX_CUSTOM_CATS = 30;
 function orgSummary(org) {
   const s = org.subscription;
-  return { id: org.id, name: org.name, slug: org.slug, code: org.code, categories: org.categories, custom: Object.keys(org.customCats || {}), active: billing.isActive(org),
+  return { id: org.id, name: org.name, slug: org.slug, code: org.code, categories: lastOther(org.categories), custom: Object.keys(org.customCats || {}), active: billing.isActive(org),
     subscription: { status: s.status, plan: s.plan, seats: s.seats, trialEndsAt: s.trialEndsAt, currentPeriodEnd: s.currentPeriodEnd, interval: s.interval || null }, seatsUsed: seatsUsed(org) };
 }
 async function notifyWebhook(org, text) {
@@ -219,13 +220,13 @@ app.get('/api/auth/me', (req, res) => {
   if (!req.user) return res.json({ user: null });
   const u = req.user;
   res.json({ user: { id: u.id, name: u.name, email: u.email, role: u.role, categories: u.categories, mfa: !!u.mfa?.enabled, google: !!u.googleSub, hasPassword: !!u.passHash },
-    org: orgSummary(req.org), csrf: req.session.csrf, catalog: catalog(req.org), billingMode: config.BILLING_MODE, emailLive: mailer.configured, mfaRequired: config.REQUIRE_MFA_FOR_ADMINS && isStaff(u) });
+    org: orgSummary(req.org), csrf: req.session.csrf, catalog: catalog(req.org), groups: CATEGORY_GROUPS, billingMode: config.BILLING_MODE, emailLive: mailer.configured, mfaRequired: config.REQUIRE_MFA_FOR_ADMINS && isStaff(u) });
 });
 
 function newHost(orgName, owner) {
   const slugBase = orgName.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'host';
   const org = { id: uid(), code: newHelpCode(), name: orgName, slug: `${slugBase}-${S.randomToken(3).toLowerCase().replace(/[^a-z0-9]/g, 'x')}`, createdAt: now(), seq: 1000,
-    categories: Object.keys(CATEGORIES),
+    categories: [...STARTER_CATEGORIES],
     subscription: { plan: 'trial', status: 'trialing', seats: config.TRIAL_SEATS, trialEndsAt: new Date(Date.now() + config.TRIAL_DAYS * 864e5).toISOString() } };
   const user = { id: uid(), orgId: org.id, role: 'owner', categories: ['*'], failed: 0, createdAt: now(), ...owner };
   return { org, user };
@@ -438,7 +439,7 @@ app.get('/api/public/code/:code', S.limit('code', 100, 10 * 60e3), (req, res) =>
 app.get('/api/public/org/:slug', S.limit('org', 600, 60e3), (req, res) => {
   const org = orgBySlug(req.params.slug); if (!org) return fail(res, 404, 'This help page doesn’t exist.');
   res.json({ id: org.id, name: org.name, slug: org.slug, code: org.code, active: billing.isActive(org),
-    categories: org.categories.filter(k => catalog(org)[k]).map(k => ({ key: k, label: catalog(org)[k].label, subs: catalog(org)[k].subs, custom: !CATEGORIES[k] })) });
+    categories: lastOther(org.categories.filter(k => catalog(org)[k])).map(k => ({ key: k, label: catalog(org)[k].label, icon: catalog(org)[k].icon || '🏷️', subs: catalog(org)[k].subs, custom: !CATEGORIES[k] })) });
 });
 
 app.post('/api/public/org/:slug/tickets', S.limit('ticket-ip', 100, 10 * 60e3), S.limit('ticket-org', 300, 3600e3, req => req.params.slug),
@@ -635,7 +636,7 @@ app.delete('/api/team/:id', auth, role('owner', 'admin'), (req, res) => {
 });
 app.patch('/api/org', auth, role('owner', 'admin'), (req, res) => {
   const name = clean(req.body.name, 80), cats = [...new Set([].concat(req.body.categories || []).filter(k => catalog(req.org)[k]))];
-  store.tx(() => { if (name.length >= 2) req.org.name = name; if (cats.length) req.org.categories = cats; audit(req, 'org.updated', '', `name=${req.org.name}; categories=${req.org.categories.join(',')}`); });
+  store.tx(() => { if (name.length >= 2) req.org.name = name; if (cats.length) req.org.categories = lastOther(cats); audit(req, 'org.updated', '', `name=${req.org.name}; categories=${req.org.categories.join(',')}`); });
   res.json(orgSummary(req.org));
 });
 // Custom categories: hosts can add their own (e.g. "Kitchen"), shown on the help page and assignable to team members.
