@@ -836,6 +836,8 @@ app.get('/help', page('help.html'));
 app.get('/r/:slug', page('request.html'));
 // Pages, scripts and styles are always revalidated (ETag → fast 304), so an update can never pair a new page
 // with an old cached script. Images can be cached for a day.
+// Tutorial videos: plain files with range requests (seeking), cached for a week. Names are fixed in media.json.
+app.use('/media', express.static(config.MEDIA_DIR, { index: false, dotfiles: 'deny', maxAge: '7d', acceptRanges: true }), (req, res) => res.status(404).end());
 app.use(express.static(pub, { index: false, dotfiles: 'deny', etag: true, lastModified: true,
   setHeaders: (res, file) => res.set('Cache-Control', /\.(png|jpe?g|webp|svg|ico)$/i.test(file) ? 'public, max-age=86400' : 'no-cache') }));
 app.use('/api', (req, res) => fail(res, 404, 'Not found'));

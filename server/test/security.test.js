@@ -10,6 +10,7 @@ process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_123';
 process.env.TRIAL_SEATS = '3';
 process.env.OPERATOR_EMAIL = 'ops@example.com';
 process.env.GOOGLE_CLIENT_ID = 'cid.apps.googleusercontent.com'; process.env.GOOGLE_CLIENT_SECRET = 'gsecret';
+{ const md = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'ihq-media-')); require('fs').writeFileSync(require('path').join(md, 'clip.mp4'), Buffer.alloc(5000, 7)); process.env.MEDIA_DIR = md; }
 const { app, store, mailer, drainMail, housekeeping } = require('../app');
 const S = require('../security');
 
@@ -512,4 +513,12 @@ test('storage: grouped saves, append-only activity log, survives restart, conver
   fs.writeFileSync(path.join(old, 'db.enc'), encrypt(Buffer.from(JSON.stringify(tmp.d)), 'db')); fs.rmSync(path.join(old, 'audit.enc'), { force: true });
   const s4 = new Store(old); assert.equal(s4.d.audit.length, 2); assert.ok(s4.verifyAudit());
   const s5 = new Store(old); assert.equal(s5.d.audit.length, 2, 'converted log is now in audit.enc');
+});
+
+test('tutorial videos: served from the media folder with seeking (range requests); nothing else reachable', async () => {
+  const full = await fetch(base + '/media/clip.mp4'); assert.equal(full.status, 200); assert.equal((await full.arrayBuffer()).byteLength, 5000);
+  assert.match(full.headers.get('cache-control'), /max-age=604800/);
+  const part = await fetch(base + '/media/clip.mp4', { headers: { Range: 'bytes=1000-1999' } });
+  assert.equal(part.status, 206); assert.equal((await part.arrayBuffer()).byteLength, 1000);
+  for (const p of ['/media/missing.mp4', '/media/..%2fdb.enc', '/media/.hidden']) assert.ok([403, 404].includes((await fetch(base + p)).status), p);
 });

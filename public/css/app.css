@@ -304,3 +304,13 @@ body.kiosk .sitefoot{display:none}
 .guide .vidicon{width:68px;height:68px;border-radius:50%;background:#fff;color:#055FFC;display:grid;place-items:center;font-size:26px;padding-left:5px;box-shadow:0 6px 20px rgba(0,0,0,.25);transition:transform .15s}
 .guide .vidplay:hover .vidicon,.guide .vidplay:focus-visible .vidicon{transform:scale(1.08)}
 .guide .vidplay:focus-visible{outline:3px solid #fff;outline-offset:-6px}
+.guide .walk{margin:18px 0 8px;padding:16px;border:1px solid var(--line);border-radius:16px;background:#f8faff}
+.guide .walk h2{margin:0 0 4px}
+.guide .walkgrid{display:grid;grid-template-columns:minmax(0,1fr) 270px;gap:14px;align-items:start;margin-top:10px}
+.guide .walk video{width:100%;aspect-ratio:16/9;border-radius:12px;background:#011C55;display:block}
+.guide .chapters{list-style:none;margin:0;padding:0;max-height:min(52vw,360px);overflow:auto;border-radius:12px;background:#fff;border:1px solid var(--line)}
+.guide .chapters button{display:flex;gap:10px;width:100%;text-align:left;border:0;background:none;padding:8px 10px;font:inherit;font-size:14px;color:var(--ink);cursor:pointer;border-bottom:1px solid #eef2f9}
+.guide .chapters button:hover,.guide .chapters button:focus-visible{background:var(--blueSoft)}
+.guide .chapters button.on{background:var(--blue);color:#fff}.guide .chapters button.on .ct{color:#fff}
+.guide .chapters .ct{font-variant-numeric:tabular-nums;color:var(--blue);font-weight:700;min-width:38px}
+@media (max-width:760px){.guide .walkgrid{grid-template-columns:1fr}.guide .chapters{max-height:none}}

@@ -21,3 +21,14 @@ document.querySelectorAll('.vid[data-loom]').forEach(box => box.querySelector('.
   f.referrerPolicy = 'strict-origin-when-cross-origin';
   box.replaceChildren(f); f.focus();
 }));
+// Full walkthrough: chapter buttons jump the video; the current chapter is highlighted while it plays.
+(() => {
+  const v = document.getElementById('walkV'); if (!v) return;
+  const btns = [...document.querySelectorAll('.chapters button[data-t]')];
+  btns.forEach(b => b.addEventListener('click', () => { v.currentTime = +b.dataset.t; v.play().catch(() => {}); v.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }));
+  v.addEventListener('timeupdate', () => {
+    let cur = null; for (const b of btns) if (v.currentTime + 0.5 >= +b.dataset.t) cur = b;
+    btns.forEach(b => b.classList.toggle('on', b === cur)); if (cur) cur.setAttribute('aria-current', 'true');
+    btns.forEach(b => { if (b !== cur) b.removeAttribute('aria-current'); });
+  });
+})();

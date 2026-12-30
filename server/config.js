@@ -10,6 +10,8 @@ const config = {
   PORT: +env.PORT || 3000,
   APP_URL: (env.APP_URL || `http://localhost:${+env.PORT || 3000}`).replace(/\/$/, ''),
   DATA_DIR: env.DATA_DIR || path.join(__dirname, '..', 'data'),
+  // tutorial videos (media/ in the repository)
+  MEDIA_DIR: env.MEDIA_DIR || path.join(__dirname, '..', 'media'),
   DATA_KEY: env.DATA_KEY || '',            // 32-byte key (hex or base64). Required in production.
   SECRET: env.APP_SECRET || '',            // HMAC secret for challenges. Required in production.
   TRUST_PROXY: env.TRUST_PROXY || '',      // e.g. "1" behind one reverse proxy / load balancer
