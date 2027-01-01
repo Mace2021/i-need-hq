@@ -36,6 +36,7 @@ const config = {
   MIN_SEATS: +env.MIN_SEATS || 2,
   // You (the site operator) get an email when a new host confirms their account, and when a host starts paying or cancels. Set to "off" to stop.
   OPERATOR_EMAIL: env.OPERATOR_EMAIL === 'off' ? '' : (env.OPERATOR_EMAIL || 'elvizbiz@gmail.com'),
+  VISITS_TZ: env.VISITS_TZ || 'America/Phoenix',   // time zone for the visit counter's days (server/visits.js)
   // "Continue with Google": OAuth client from Google Cloud Console (redirect URI: APP_URL/api/auth/google/callback). Button shows only when both are set.
   GOOGLE_CLIENT_ID: env.GOOGLE_CLIENT_ID || '',
   GOOGLE_CLIENT_SECRET: env.GOOGLE_CLIENT_SECRET || '',

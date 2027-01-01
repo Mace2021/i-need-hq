@@ -4,6 +4,7 @@
 //   ihq-admin extend-trial <code> <days>  give a host more trial time
 //   ihq-admin seats <code> <n>            set a host's seat count
 //   ihq-admin activate <code> [days]      mark a host as paid (e.g. paid by invoice)
+//   ihq-admin visits [days]              website visit totals (default 30 days)
 //   ihq-admin test-email <address>        send a test email with the current SMTP settings
 const { config } = require('./config');
 
@@ -28,8 +29,9 @@ async function main() {
       tickets: store.d.tickets.filter(t => t.orgId === o.id).length, trialEnds: (o.subscription.trialEndsAt || '').slice(0, 10) }));
     console.table(rows); return;
   }
+  if (cmd === 'visits') { console.log(require('./visits').report(store.d, Math.min(730, Math.max(1, Math.floor(+a) || 30))).join('\n')); return; }
   const org = find(a);
-  if (!org) { console.log('Usage: ihq-admin hosts | extend-trial <code> <days> | seats <code> <n> | activate <code> [days] | test-email <address>'); process.exit(1); }
+  if (!org) { console.log('Usage: ihq-admin hosts | visits [days] | extend-trial <code> <days> | seats <code> <n> | activate <code> [days] | test-email <address>'); process.exit(1); }
   const s = org.subscription;
   if (cmd === 'extend-trial') { const base = Math.max(Date.now(), new Date(s.trialEndsAt || 0).getTime()); s.status = 'trialing'; s.trialEndsAt = new Date(base + (+b || 14) * day).toISOString(); }
   else if (cmd === 'seats') { const n = Math.floor(+b); if (!(n >= 1 && n <= config.MAX_SEATS)) throw new Error('Seats must be 1–' + config.MAX_SEATS); s.seats = n; }

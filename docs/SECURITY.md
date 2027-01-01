@@ -44,7 +44,7 @@ This document covers how I Need HQ is protected, which standards it maps to, and
 | **OWASP ASVS 4.0 (Level 2 target)** | V2 authentication, V3 sessions, V4 access control, V5 validation/encoding, V6 cryptography, V7 logging, V8 data protection, V12 files, V13 API, V14 configuration: controls implemented as described above |
 | **NIST SP 800-63B** (passwords) | 12-char minimum, no forced composition rules, block common/contextual passwords, rate-limit guessing, offer TOTP |
 | **PCI DSS** | Card data never touches your servers (Stripe Checkout + Customer Portal) → typically the lightest questionnaire (SAQ A) |
-| **GDPR / CCPA** | Data minimisation, encryption, purpose-limited mic use with consent prompt, "remember me" opt-in, no tracking scripts. **You still need:** privacy policy, data-processing agreement, retention and deletion procedures |
+| **GDPR / CCPA** | Data minimisation, encryption, purpose-limited mic use with consent prompt, "remember me" opt-in, no tracking scripts (visits are counted on our own server as daily totals with no personal data, `server/visits.js`). **You still need:** privacy policy, data-processing agreement, retention and deletion procedures |
 | **SOC 2 / ISO 27001** | The technical controls are here. Certification also requires policies, access reviews, vendor management, incident response, backups and a third-party auditor |
 
 ## 4. Production checklist (do all before launch)

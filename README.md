@@ -75,6 +75,7 @@ Owners and admins see a tamper-evident log (each entry is chained by hash; the p
 ## Operator tools (on the Oracle server)
 - `sudo ihq-email`: set the SMTP account (password typed hidden) and send a test email.
 - `sudo ihq-admin hosts | extend-trial <code> <days> | seats <code> <n> | activate <code> [days] | test-email <address>`
+- `sudo ihq-admin visits [days]`: website visit totals (default 30 days). Last week's totals are also emailed to `OPERATOR_EMAIL` each Monday. Daily totals only: no cookies, IP addresses or visitor IDs are stored (`server/visits.js`), so it counts visits, not unique people. Days use `VISITS_TZ` (default America/Phoenix).
 - Google sign-in: `sudo ihq-google` (OAuth client from Google Cloud Console; redirect URI `https://ineedhq.com/api/auth/google/callback`). The button stays hidden until it is set.
 - New-host alerts: you get an email when a host confirms an account, starts paying, or stops paying. Address: `OPERATOR_EMAIL` in `/etc/i-need-hq.env` (default elvizbiz@gmail.com; set `OPERATOR_EMAIL=off` to stop).
 

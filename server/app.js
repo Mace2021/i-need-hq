@@ -9,6 +9,7 @@ const { Store } = require('./store');
 const { Mailer, ticketEmail, simpleEmail, hostAlertEmail, helpLinkEmail } = require('./mailer');
 const billing = require('./billing');
 const google = require('./google');
+const visits = require('./visits');
 
 const store = new Store(config.DATA_DIR);
 const mailer = new Mailer();
@@ -794,6 +795,17 @@ function housekeeping() {
 }
 housekeeping(); setInterval(housekeeping, 6 * 3600e3).unref();
 
+// Visit counter (daily totals only, see visits.js): counted in memory, saved at most once a minute and on shutdown.
+let visitsDirty = false;
+function visitUpkeep() {
+  const mailed = db().visitsMailed, lines = visits.weekly(db());
+  if (!visitsDirty && mailed === db().visitsMailed) return;
+  visitsDirty = false;
+  store.tx(d => visits.prune(d), { quiet: true });
+  if (lines) notifyOperator('Visits last week', lines);
+}
+visitUpkeep(); setInterval(visitUpkeep, 60e3).unref();
+
 // ======================= BILLING (owner only) — one subscription per host =======================
 const stripeReady = () => !!(config.STRIPE_SECRET_KEY && (config.STRIPE_PRICE_MONTHLY || config.STRIPE_PRICE_YEARLY) && config.STRIPE_WEBHOOK_SECRET);
 app.get('/api/billing', auth, role('owner'), (req, res) => res.json({ ...orgSummary(req.org), mode: config.BILLING_MODE, stripeReady: stripeReady(), minSeats: config.MIN_SEATS,
@@ -828,13 +840,13 @@ const pub = path.join(__dirname, '..', 'public');
 // Responsible-disclosure contact (RFC 9116). Served explicitly because dot-folders are blocked below.
 app.get('/.well-known/security.txt', (req, res) => res.type('text').send(
   `Contact: mailto:elvizbiz@gmail.com\nExpires: ${new Date(Date.now() + 365 * 864e5).toISOString()}\nPreferred-Languages: en\nCanonical: ${config.APP_URL}/.well-known/security.txt\n`));
-const page = f => (req, res) => res.set('Cache-Control', 'no-cache').sendFile(path.join(pub, f));
-app.get('/', page('request.html'));
-app.get('/app', page('app.html'));
-app.get('/track', page('request.html'));
-app.get('/privacy', page('privacy.html'));
-app.get('/help', page('help.html'));
-app.get('/r/:slug', page('request.html'));
+const page = (f, name) => (req, res) => { visits.count(db(), req, name); visitsDirty = true; res.set('Cache-Control', 'no-cache').sendFile(path.join(pub, f)); };
+app.get('/', page('request.html', 'Home'));
+app.get('/app', page('app.html', 'Team app'));
+app.get('/track', page('request.html', 'Track a ticket'));
+app.get('/privacy', page('privacy.html', 'Privacy'));
+app.get('/help', page('help.html', 'How to use'));
+app.get('/r/:slug', page('request.html', 'Host help page'));   // which host is not recorded
 // Pages, scripts and styles are always revalidated (ETag → fast 304), so an update can never pair a new page
 // with an old cached script. Images can be cached for a day.
 // Tutorial videos: plain files with range requests (seeking), cached for a week. Names are fixed in media.json.

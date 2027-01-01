@@ -200,7 +200,7 @@ set -e
 [ "$(id -u)" = 0 ] || { echo "Run with sudo."; exit 1; }
 run() { runuser -u ihq -- node --env-file=/etc/i-need-hq.env /opt/i-need-hq/server/admin.js "$@"; }
 case "${1:-}" in
-  test-email|hosts) run "$@" ;;
+  test-email|hosts|visits) run "$@" ;;
   extend-trial|seats|activate) systemctl stop i-need-hq; trap 'systemctl start i-need-hq' EXIT; run "$@" ;;
   *) run help ;;
 esac

@@ -540,3 +540,26 @@ test('categories: industry library, starter set for new hosts, hosts switch more
   assert.equal(t.s, 201);
   await A.c('PATCH', '/api/org', { categories: before });
 });
+
+test('visit counter: daily totals only, nothing that identifies a visitor, opt-out signals respected', async () => {
+  const http = require('http'), visits = require('../visits');
+  store.tx(d => { d.visits = {}; });
+  const UA = 'Mozilla/5.0 (iPhone) Mobile Safari/604.1';
+  const open = (p, h = {}) => new Promise((ok, no) => http.get(base + p, { headers: { 'user-agent': UA, 'sec-fetch-mode': 'navigate', 'sec-fetch-site': 'none', ...h } }, r => { r.resume(); r.on('end', () => ok(r)); }).on('error', no));
+  const first = await open('/?secret=abc', { 'sec-fetch-site': 'cross-site', referer: 'https://www.threads.com/@someone/post' });
+  assert.equal(first.statusCode, 200); assert.equal(first.headers['set-cookie'], undefined, 'no cookie');
+  await open('/help', { 'sec-fetch-site': 'same-origin' });                                    // same visit, second page
+  await open(`/r/${A.org.slug}`, { 'sec-fetch-site': 'cross-site', referer: 'https://intranet.private-school.example/x' });
+  await open('/', { dnt: '1' }); await open('/', { 'sec-gpc': '1' });                          // opted out
+  await open('/', { 'user-agent': 'Googlebot/2.1' }); await open('/', { 'sec-fetch-mode': '' }); await open('/', { 'sec-purpose': 'prefetch' });
+  const days = Object.values(store.d.visits), sum = f => days.reduce((n, x) => n + f(x), 0);
+  assert.equal(sum(x => x.views), 3); assert.equal(sum(x => x.visits), 2);
+  assert.equal(sum(x => x.from.Threads || 0), 1); assert.equal(sum(x => x.from['Another website'] || 0), 1);
+  const saved = JSON.stringify(store.d.visits);
+  for (const s of ['127.0.0.1', 'Mozilla', 'secret', 'someone', 'private-school', A.org.slug]) assert.ok(!saved.includes(s), s + ' must not be stored');
+  // weekly summary goes out once, covering Monday–Sunday; old totals are deleted
+  const day = n => ({ views: n, visits: n, pages: { Home: n }, from: {}, device: {} });
+  const d = { visits: { '2024-01-01': day(9), '2026-12-28': day(2), '2027-01-03': day(3), '2027-01-04': day(50) } }, t = Date.parse('2027-01-04T20:00:00Z');
+  assert.match(visits.weekly(d, t)[0], /^2026-12-28 to 2027-01-03: 5 visits/); assert.equal(visits.weekly(d, t), null);
+  visits.prune(d, t); assert.equal(d.visits['2024-01-01'], undefined); assert.ok(d.visits['2026-12-28']);
+});
