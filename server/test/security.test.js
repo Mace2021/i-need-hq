@@ -148,6 +148,50 @@ test('Stripe webhooks must be signed', async () => {
   assert.ok(ops.every(m => !/req@example\.com/.test(m.text)), 'no reporter data in operator emails');
 });
 
+test('a canceled subscription can be kept before it ends and renewed after', async () => {
+  const { config } = require('../config'), saved = { ...config }, realFetch = global.fetch, calls = [];
+  const R = A, before = { ...store.d.orgs.find(o => o.id === A.org.id).subscription }, T = Math.floor(Date.now() / 1000), END = T + 20 * 86400;
+  const sub = { id: 'sub_old', customer: 'cus_r', status: 'active', cancel_at_period_end: true, cancel_at: END, metadata: { orgId: R.org.id }, items: { data: [{ id: 'si_r', quantity: 5, current_period_end: END }] } };
+  let n = 0;
+  const hook = async (type, object) => { const body = JSON.stringify({ id: 'evt_r' + n++, type, data: { object } }), v1 = crypto.createHmac('sha256', 'whsec_test_123').update(`${T}.${body}`).digest('hex');
+    assert.equal((await realFetch(base + '/api/billing/webhook', { method: 'POST', headers: { 'Content-Type': 'application/json', 'stripe-signature': `t=${T},v1=${v1}` }, body })).status, 200); };
+  const org = () => store.d.orgs.find(o => o.id === R.org.id).subscription;
+  Object.assign(config, { BILLING_MODE: 'stripe', STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_WEBHOOK_SECRET: 'whsec_test_123', STRIPE_PRICE_MONTHLY: 'price_m' });
+  global.fetch = async (url, opt = {}) => {
+    if (!String(url).startsWith('https://api.stripe.com/')) return realFetch(url, opt);
+    const p = String(url).slice(26), body = Object.fromEntries(opt.body || []); calls.push({ m: opt.method, p, body });
+    if (p === 'checkout/sessions') return Response.json({ url: 'https://checkout.stripe.com/x' });
+    if (opt.method === 'POST') Object.assign(sub, { cancel_at_period_end: false, cancel_at: null });
+    return Response.json(sub);
+  };
+  try {
+    // saved before cancellation dates were tracked: picked up from Stripe when Billing opens
+    store.tx(() => Object.assign(org(), { plan: 'paid', status: 'active', stripeSubscriptionId: 'sub_old', stripeCustomerId: 'cus_r' }));
+    assert.equal((await R.c('GET', '/api/billing')).b.cancelAt, new Date(END * 1000).toISOString());
+    assert.equal((await R.c('POST', '/api/billing/checkout', { seats: 1 })).s, 500, 'no second subscription while one is running');
+    assert.equal((await R.c('POST', '/api/billing/resume', {})).s, 200);
+    assert.deepEqual(calls.at(-1).body, { cancel_at_period_end: 'false' });
+    assert.equal((await R.c('GET', '/api/billing')).b.cancelAt, null);
+    // cancellation with only a date (Stripe's flexible billing)
+    Object.assign(sub, { cancel_at: END }); await R.c('POST', '/api/billing/resume', {});
+    assert.equal(calls.at(-1).body.cancel_at, ''); assert.equal(org().cancelAt, null);
+
+    Object.assign(sub, { status: 'unpaid' }); await hook('customer.subscription.updated', sub);
+    assert.equal((await R.c('GET', '/api/billing')).b.unpaid, true);
+    assert.match((await R.c('POST', '/api/billing/checkout', { seats: 1 })).b.error, /unpaid invoice/);
+
+    Object.assign(sub, { status: 'canceled', ended_at: T }); await hook('customer.subscription.deleted', sub);
+    const b = (await R.c('GET', '/api/billing')).b; assert.equal(b.active, false); assert.equal(b.endedAt, new Date(T * 1000).toISOString());
+    assert.match((await R.c('POST', '/api/billing/resume', {})).b.error, /already ended/);
+    assert.equal((await R.c('POST', '/api/billing/checkout', { seats: 1 })).b.url, 'https://checkout.stripe.com/x');
+    assert.equal(calls.at(-1).body.customer, 'cus_r', 'renewal keeps the same billing account'); assert.equal(calls.at(-1).body.customer_email, undefined);
+
+    await hook('checkout.session.completed', { client_reference_id: R.org.id, customer: 'cus_r', subscription: 'sub_new' });
+    await hook('customer.subscription.deleted', sub); await hook('invoice.payment_failed', { customer: 'cus_r', subscription: 'sub_old' });
+    assert.equal(org().status, 'active', 'late events about the old subscription are ignored'); assert.equal(org().stripeSubscriptionId, 'sub_new');
+  } finally { global.fetch = realFetch; Object.assign(config, saved); store.tx(() => { store.d.orgs.find(o => o.id === A.org.id).subscription = before; }); }
+});
+
 test('MFA (TOTP) with replay protection', async () => {
   const setup = await B.c('POST', '/api/auth/mfa/setup', {});
   assert.ok(setup.b.svg.startsWith('<svg'));

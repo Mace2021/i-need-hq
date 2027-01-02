@@ -431,7 +431,7 @@ const Team = {
 const Billing = {
   async open() {
     let B; try { B = await call('billing'); } catch (e) { $('#v-billing').innerHTML = `<div class="note bad">${esc(e.message)}</div>`; return; }
-    const s = B.subscription, paid = s.plan === 'paid', P = B.prices, canPay = B.mode !== 'stripe' || B.stripeReady;
+    const s = B.subscription, paid = s.plan === 'paid', ended = paid && s.status === 'canceled', renew = ended && !B.unpaid, choose = !paid || renew, P = B.prices, canPay = B.mode !== 'stripe' || B.stripeReady;
     let plan = store.get('ihq.plan', P.year.available ? 'year' : 'month'); if (!P[plan]?.available) plan = P.month.available ? 'month' : 'year';
     const minSeats = Math.max(B.minSeats, B.seatsUsed);
     $('#v-billing').innerHTML = `<div class="ptop"><h1>Billing</h1></div>
@@ -439,9 +439,12 @@ const Billing = {
         <p class="small muted">One subscription covers this host. You pay per team member who handles tickets. People reporting problems are always free.</p>
         <dl class="kv"><dt>Status</dt><dd><span class="pill ${B.active ? 'active' : 'disabled'}">${esc(s.status)}</span></dd>
           ${paid && s.interval ? `<dt>Plan</dt><dd>${s.interval === 'year' ? `Yearly · $${P.year.perSeat}/seat/month` : `Monthly · $${P.month.perSeat}/seat/month`}</dd>` : ''}
-          ${s.status === 'trialing' ? `<dt>Trial ends</dt><dd>${fmt(s.trialEndsAt)}</dd>` : ''}${s.currentPeriodEnd ? `<dt>Renews</dt><dd>${fmt(s.currentPeriodEnd)}</dd>` : ''}
+          ${s.status === 'trialing' ? `<dt>Trial ends</dt><dd>${fmt(s.trialEndsAt)}</dd>` : ''}${ended ? (B.endedAt ? `<dt>Ended</dt><dd>${fmt(B.endedAt)}</dd>` : '') : B.cancelAt ? `<dt>Ends</dt><dd>${fmt(B.cancelAt)}</dd>` : s.currentPeriodEnd ? `<dt>Renews</dt><dd>${fmt(s.currentPeriodEnd)}</dd>` : ''}
           <dt>Seats</dt><dd>${B.seatsUsed} used of ${s.seats}</dd></dl>
-        ${!paid && canPay ? `<h4 style="margin:18px 0 8px">Choose a plan</h4>
+        ${B.cancelAt && !ended ? `<div class="note warn" style="margin-top:14px">Your subscription is set to cancel on <b>${fmt(B.cancelAt)}</b>. Keep it and it renews as normal. You won’t be charged today.</div>
+          <button class="btn pri" id="bResume" style="margin-top:12px">Keep my subscription</button>` : ''}
+        ${ended && B.unpaid ? '<p class="note bad" style="margin-top:14px">Your subscription stopped because an invoice wasn’t paid. Pay it below to restart.</p>' : ''}
+        ${choose && canPay ? `${renew ? '<p class="note" style="margin-top:14px">Your subscription has ended. Renew it to turn your help page back on. Your tickets, team and settings are still here.</p>' : ''}<h4 style="margin:18px 0 8px">${renew ? 'Renew your subscription' : 'Choose a plan'}</h4>
           <div class="plans" role="radiogroup" aria-label="Billing period">
             ${['month', 'year'].filter(k => P[k].available).map(k => `<button type="button" class="plan ${plan === k ? 'on' : ''}" data-plan="${k}" role="radio" aria-checked="${plan === k}">
               <b>${k === 'year' ? 'Yearly' : 'Monthly'}</b><span class="amt">$${P[k].perSeat}</span><span class="small muted">per seat / month${k === 'year' ? ', billed yearly' : ''}</span>
@@ -449,13 +452,14 @@ const Billing = {
           <label class="f" for="pSeats">Seats <span class="muted">(minimum ${minSeats})</span></label>
           <div class="row"><button class="btn" id="pMinus" aria-label="Fewer seats">−</button><input class="in bignum" id="pSeats" type="number" min="${minSeats}" max="500" value="${Math.max(minSeats, s.seats)}" style="width:110px"><button class="btn" id="pPlus" aria-label="More seats">+</button></div>
           <p class="total" id="pTotal"></p>
-          <button class="btn pri" id="bStart">Continue to secure checkout →</button>
+          <button class="btn pri" id="bStart">${renew ? 'Renew subscription' : 'Continue to secure checkout'} →</button>
           <p class="small muted" style="margin-top:8px">Payments are handled by Stripe. We never see your card number. Cancel anytime from “Manage subscription”.</p>` : ''}
+        ${renew && !canPay ? '<p class="note small">Online payment isn’t available right now. Contact support to renew.</p>' : ''}
         ${!paid && !canPay ? '<p class="note small">Online payment is coming soon. Your trial keeps working, and support can extend it if you need more time.</p>' : ''}
         ${paid && B.mode === 'stripe' ? '<div class="row" style="margin-top:16px"><button class="btn" id="bPortal">Manage subscription, payment method &amp; invoices</button></div>' : ''}
         ${B.mode === 'dev' ? '<p class="note warn small" style="margin-top:14px">Development billing mode: no payment is taken. Set the STRIPE_* keys before going live.</p>' : ''}</div>
-      <div class="card pad"><h3>Team seats</h3><p class="small muted">${paid ? `Add seats to invite more responders. You can’t go below ${minSeats} seat${minSeats === 1 ? '' : 's'}.` : `Your trial includes ${s.seats} seats. Choose how many you need when you subscribe.`}</p>
-        ${paid ? `<div class="row" style="margin-top:10px"><button class="btn" id="sMinus" aria-label="Fewer seats">−</button><input class="in bignum" id="sN" type="number" min="${minSeats}" max="500" value="${s.seats}" style="width:120px"><button class="btn" id="sPlus" aria-label="More seats">+</button></div>
+      <div class="card pad"><h3>Team seats</h3><p class="small muted">${ended ? (renew ? 'Choose how many seats you need when you renew.' : 'You can change seats once your subscription is active again.') : paid ? `Add seats to invite more responders. You can’t go below ${minSeats} seat${minSeats === 1 ? '' : 's'}.` : `Your trial includes ${s.seats} seats. Choose how many you need when you subscribe.`}</p>
+        ${paid && !ended ? `<div class="row" style="margin-top:10px"><button class="btn" id="sMinus" aria-label="Fewer seats">−</button><input class="in bignum" id="sN" type="number" min="${minSeats}" max="500" value="${s.seats}" style="width:120px"><button class="btn" id="sPlus" aria-label="More seats">+</button></div>
         <div class="err" id="sErr" role="alert"></div><button class="btn pri" id="sSave" style="margin-top:12px">Update seats</button><p class="small muted" style="margin-top:8px">Changes are prorated on your next invoice.</p>` : ''}</div></div>
       <div class="card pad danger-zone" style="margin-top:18px"><h3>Close account</h3>
         <p class="small muted">Permanently deletes ${esc(ME.org.name)}: all tickets and photos, team members, QR settings and the activity log. Your help page and QR codes stop working. Backup copies are removed automatically within 14 days. This can’t be undone.</p>
@@ -491,6 +495,8 @@ const Billing = {
     $('#bStart')?.addEventListener('click', async () => { const b = $('#bStart'); b.disabled = true;
       try { const r = await call('billing/checkout', { method: 'POST', body: { seats: Math.max(minSeats, Math.floor(+ps.value) || minSeats), interval: plan } });
         if (r.url && r.url.startsWith('https://checkout.stripe.com/')) location.href = r.url; else { toast('Subscription active'); ME = await api('auth/me'); banner(); this.open(); } } catch (e) { toast(e.message); b.disabled = false; } });
+    $('#bResume')?.addEventListener('click', async () => { const b = $('#bResume'); b.disabled = true;
+      try { await call('billing/resume', { method: 'POST', body: {} }); toast('Your subscription will renew as normal'); this.open(); } catch (e) { toast(e.message); this.open(); } });
     $('#bPortal')?.addEventListener('click', async () => { try { const r = await call('billing/portal', { method: 'POST', body: {} }); if (r.url?.startsWith('https://billing.stripe.com/')) location.href = r.url; } catch (e) { toast(e.message); } });
   },
 };

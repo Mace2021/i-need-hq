@@ -134,11 +134,13 @@ app.post('/api/billing/webhook', express.raw({ type: 'application/json', limit: 
   const org = db().orgs.find(x => x.id === (o.metadata?.orgId || o.client_reference_id)) || db().orgs.find(x => x.subscription.stripeCustomerId && x.subscription.stripeCustomerId === o.customer);
   if (!org) return res.json({ received: true });
   const wasPaying = org.subscription.plan === 'paid' && org.subscription.status === 'active';
+  const cur = org.subscription.stripeSubscriptionId;
+  const otherSub = id => !!(cur && id && id !== cur); // late events about a replaced subscription must not touch the new one
   store.tx(() => {
-    if (ev.type === 'checkout.session.completed') { org.subscription.stripeCustomerId = o.customer; org.subscription.stripeSubscriptionId = o.subscription; org.subscription.status = 'active'; org.subscription.plan = 'paid'; }
-    if (/^customer\.subscription\.(created|updated)$/.test(ev.type)) billing.applySubscription(org, o);
-    if (ev.type === 'customer.subscription.deleted') org.subscription.status = 'canceled';
-    if (ev.type === 'invoice.payment_failed') org.subscription.status = 'past_due';
+    if (ev.type === 'checkout.session.completed') { if (otherSub(o.subscription)) Object.assign(org.subscription, { cancelAt: null, endedAt: null, stripeStatus: 'active' }); org.subscription.stripeCustomerId = o.customer; org.subscription.stripeSubscriptionId = o.subscription; org.subscription.status = 'active'; org.subscription.plan = 'paid'; }
+    if (/^customer\.subscription\.(created|updated)$/.test(ev.type) && (!otherSub(o.id) || ['active', 'trialing'].includes(o.status))) billing.applySubscription(org, o);
+    if (ev.type === 'customer.subscription.deleted' && !otherSub(o.id)) billing.applySubscription(org, { ...o, status: 'canceled' });
+    if (ev.type === 'invoice.payment_failed' && org.subscription.status !== 'canceled' && !otherSub(o.subscription || o.parent?.subscription_details?.subscription)) org.subscription.status = 'past_due';
     req.auditOrg = org.id; req.auditActor = 'stripe'; audit(req, 'billing.' + ev.type, org.subscription.stripeSubscriptionId || '');
   });
   const s = org.subscription, isPaying = s.plan === 'paid' && s.status === 'active';
@@ -808,10 +810,15 @@ visitUpkeep(); setInterval(visitUpkeep, 60e3).unref();
 
 // ======================= BILLING (owner only) — one subscription per host =======================
 const stripeReady = () => !!(config.STRIPE_SECRET_KEY && (config.STRIPE_PRICE_MONTHLY || config.STRIPE_PRICE_YEARLY) && config.STRIPE_WEBHOOK_SECRET);
-app.get('/api/billing', auth, role('owner'), (req, res) => res.json({ ...orgSummary(req.org), mode: config.BILLING_MODE, stripeReady: stripeReady(), minSeats: config.MIN_SEATS,
+app.get('/api/billing', auth, role('owner'), ah(async (req, res) => {
+  const s = req.org.subscription;
+  // Subscriptions saved before cancellation dates were tracked: look them up once. If Stripe is slow, show what we have.
+  if (config.BILLING_MODE === 'stripe' && s.stripeSubscriptionId && !s.stripeStatus) await billing.refresh(store, req.org, 4000).catch(e => console.error('[billing] refresh', e.message));
+  res.json({ ...orgSummary(req.org), cancelAt: s.cancelAt || null, endedAt: s.endedAt || null, unpaid: s.stripeStatus === 'unpaid', mode: config.BILLING_MODE, stripeReady: stripeReady(), minSeats: config.MIN_SEATS,
   interval: req.org.subscription.interval || null,
   prices: { month: { perSeat: config.PRICE_MONTHLY_USD, available: config.BILLING_MODE !== 'stripe' || !!config.STRIPE_PRICE_MONTHLY },
-            year: { perSeat: config.PRICE_YEARLY_USD, available: config.BILLING_MODE !== 'stripe' || !!config.STRIPE_PRICE_YEARLY } } }));
+            year: { perSeat: config.PRICE_YEARLY_USD, available: config.BILLING_MODE !== 'stripe' || !!config.STRIPE_PRICE_YEARLY } } });
+}));
 app.post('/api/billing/seats', auth, role('owner'), ah(async (req, res) => {
   const seats = Math.floor(+req.body.seats), min = req.org.subscription.plan === 'paid' ? config.MIN_SEATS : 1;
   if (!(seats >= min && seats <= config.MAX_SEATS)) return fail(res, 400, `Choose between ${min} and ${config.MAX_SEATS} seats.`);
@@ -824,14 +831,19 @@ app.post('/api/billing/seats', auth, role('owner'), ah(async (req, res) => {
 app.post('/api/billing/checkout', auth, role('owner'), ah(async (req, res) => {
   if (config.BILLING_MODE !== 'stripe') {
     // local/dev: simulate a paid subscription so the whole product can be tested end to end
-    store.tx(() => { Object.assign(req.org.subscription, { status: 'active', plan: 'paid', interval: req.body.interval === 'year' ? 'year' : 'month', seats: Math.max(config.MIN_SEATS, Math.floor(+req.body.seats) || 0, seatsUsed(req.org)), currentPeriodEnd: new Date(Date.now() + 30 * 864e5).toISOString() }); audit(req, 'billing.dev_activate'); });
+    store.tx(() => { Object.assign(req.org.subscription, { status: 'active', plan: 'paid', cancelAt: null, endedAt: null, interval: req.body.interval === 'year' ? 'year' : 'month', seats: Math.max(config.MIN_SEATS, Math.floor(+req.body.seats) || 0, seatsUsed(req.org)), currentPeriodEnd: new Date(Date.now() + 30 * 864e5).toISOString() }); audit(req, 'billing.dev_activate'); });
     return res.json({ ok: true, dev: true });
   }
   if (!stripeReady()) return fail(res, 503, 'Online payment isn’t switched on yet. Your trial keeps working; contact I Need HQ support to extend it.');
   const interval = req.body.interval === 'year' ? 'year' : 'month';
   const seats = Math.min(config.MAX_SEATS, Math.max(config.MIN_SEATS, seatsUsed(req.org), Math.floor(+req.body.seats) || 1));
   store.tx(() => audit(req, 'billing.checkout_started', '', `${seats} seat${seats === 1 ? '' : 's'}, billed ${interval}ly`));
-  res.json({ url: await billing.checkoutUrl(req.org, req.user, seats, interval) });
+  res.json({ url: await billing.checkoutUrl(store, req.org, req.user, seats, interval) });
+}));
+app.post('/api/billing/resume', auth, role('owner'), ah(async (req, res) => {
+  await billing.resume(store, req.org);
+  store.tx(() => audit(req, 'billing.resumed', '', 'Scheduled cancellation stopped'));
+  res.json(orgSummary(req.org));
 }));
 app.post('/api/billing/portal', auth, role('owner'), ah(async (req, res) => res.json({ url: await billing.portalUrl(req.org) })));
 
