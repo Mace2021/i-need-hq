@@ -454,7 +454,7 @@ const Billing = {
         ${!paid && !canPay ? '<p class="note small">Online payment is coming soon. Your trial keeps working, and support can extend it if you need more time.</p>' : ''}
         ${paid && B.mode === 'stripe' ? '<div class="row" style="margin-top:16px"><button class="btn" id="bPortal">Manage subscription, payment method &amp; invoices</button></div>' : ''}
         ${B.mode === 'dev' ? '<p class="note warn small" style="margin-top:14px">Development billing mode: no payment is taken. Set the STRIPE_* keys before going live.</p>' : ''}</div>
-      <div class="card pad"><h3>Team seats</h3><p class="small muted">${paid ? `Add seats to invite more responders. You can’t go below ${Math.max(B.minSeats, B.seatsUsed)} seats.` : `Your trial includes ${s.seats} seats. Choose how many you need when you subscribe.`}</p>
+      <div class="card pad"><h3>Team seats</h3><p class="small muted">${paid ? `Add seats to invite more responders. You can’t go below ${minSeats} seat${minSeats === 1 ? '' : 's'}.` : `Your trial includes ${s.seats} seats. Choose how many you need when you subscribe.`}</p>
         ${paid ? `<div class="row" style="margin-top:10px"><button class="btn" id="sMinus" aria-label="Fewer seats">−</button><input class="in bignum" id="sN" type="number" min="${minSeats}" max="500" value="${s.seats}" style="width:120px"><button class="btn" id="sPlus" aria-label="More seats">+</button></div>
         <div class="err" id="sErr" role="alert"></div><button class="btn pri" id="sSave" style="margin-top:12px">Update seats</button><p class="small muted" style="margin-top:8px">Changes are prorated on your next invoice.</p>` : ''}</div></div>
       <div class="card pad danger-zone" style="margin-top:18px"><h3>Close account</h3>
@@ -480,7 +480,7 @@ const Billing = {
     }
     const ps = $('#pSeats');
     const total = () => { if (!ps) return; const k = Math.max(minSeats, Math.min(500, Math.floor(+ps.value) || minSeats)), per = P[plan].perSeat;
-      $('#pTotal').innerHTML = plan === 'year' ? `<b>$${(k * per * 12).toLocaleString()}</b> per year <span class="muted">(${k} seats × $${per} × 12 months)</span>` : `<b>$${(k * per).toLocaleString()}</b> per month <span class="muted">(${k} seats × $${per})</span>`; };
+      $('#pTotal').innerHTML = plan === 'year' ? `<b>$${(k * per * 12).toLocaleString()}</b> per year <span class="muted">(${k} seat${k === 1 ? '' : 's'} × $${per} × 12 months)</span>` : `<b>$${(k * per).toLocaleString()}</b> per month <span class="muted">(${k} seat${k === 1 ? '' : 's'} × $${per})</span>`; };
     if (ps) {
       $$('[data-plan]').forEach(b => b.addEventListener('click', () => { plan = b.dataset.plan; store.set('ihq.plan', plan);
         $$('[data-plan]').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); }); total(); }));

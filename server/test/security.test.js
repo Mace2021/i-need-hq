@@ -356,15 +356,22 @@ test('retention clean-up: expired sessions/links, 90-day email records and 1-yea
   assert.equal(store.d.audit.at(-1).action, 'audit.retention');
 });
 
-test('billing: monthly and yearly plans with a 2-seat minimum; owner only', async () => {
+test('billing: monthly and yearly plans from 1 seat, never below members in use; owner only', async () => {
   const b = await A.c('GET', '/api/billing');
-  assert.equal(b.s, 200); assert.equal(b.b.prices.month.perSeat, 15); assert.equal(b.b.prices.year.perSeat, 12); assert.equal(b.b.minSeats, 2);
+  assert.equal(b.s, 200); assert.equal(b.b.prices.month.perSeat, 15); assert.equal(b.b.prices.year.perSeat, 12); assert.equal(b.b.minSeats, 1);
   const r = await A.c('POST', '/api/billing/checkout', { seats: 1, interval: 'year' });
   assert.equal(r.s, 200);
   const sub = store.d.orgs.find(o => o.id === A.org.id).subscription;
-  assert.equal(sub.interval, 'year'); assert.ok(sub.seats >= 2, 'at least 2 seats');
-  assert.equal((await A.c('POST', '/api/billing/seats', { seats: 1 })).s, 400, 'paid plans can’t go below 2 seats');
+  assert.equal(sub.interval, 'year'); assert.equal(sub.seats, b.b.seatsUsed, 'never fewer seats than members'); assert.ok(sub.seats > 1);
+  assert.equal((await A.c('POST', '/api/billing/seats', { seats: 1 })).s, 400, 'can’t go below members in use');
   assert.equal((await A.c('GET', '/api/auth/me')).b.org.subscription.interval, 'year');
+  const solo = B;   // host B has only its owner
+  assert.equal((await solo.c('GET', '/api/billing')).b.seatsUsed, 1);
+  assert.equal((await solo.c('POST', '/api/billing/checkout', { seats: 1, interval: 'month' })).s, 200);
+  assert.equal((await solo.c('GET', '/api/billing')).b.subscription.seats, 1, 'an owner on their own can buy one seat');
+  assert.equal((await solo.c('POST', '/api/billing/seats', { seats: 2 })).b.subscription.seats, 2);
+  assert.equal((await solo.c('POST', '/api/billing/seats', { seats: 1 })).b.subscription.seats, 1, 'and go back down to one');
+  assert.equal((await solo.c('POST', '/api/billing/seats', { seats: 0 })).s, 400, 'but not zero');
 });
 
 test('close account: owner only, needs exact name + password, deletes everything and the help page stops', async () => {

@@ -33,7 +33,7 @@ const config = {
   STRIPE_PRICE_YEARLY: env.STRIPE_PRICE_YEARLY || '',                            // per-seat, billed yearly
   PRICE_MONTHLY_USD: +env.PRICE_MONTHLY_USD || 15,   // shown on the Billing page (Stripe charges the price above)
   PRICE_YEARLY_USD: +env.PRICE_YEARLY_USD || 12,     // per seat per month, billed yearly
-  MIN_SEATS: +env.MIN_SEATS || 2,
+  MIN_SEATS: +env.MIN_SEATS || 1,
   // You (the site operator) get an email when a new host confirms their account, and when a host starts paying or cancels. Set to "off" to stop.
   OPERATOR_EMAIL: env.OPERATOR_EMAIL === 'off' ? '' : (env.OPERATOR_EMAIL || 'elvizbiz@gmail.com'),
   VISITS_TZ: env.VISITS_TZ || 'America/Phoenix',   // time zone for the visit counter's days (server/visits.js)

@@ -830,7 +830,7 @@ app.post('/api/billing/checkout', auth, role('owner'), ah(async (req, res) => {
   if (!stripeReady()) return fail(res, 503, 'Online payment isn’t switched on yet. Your trial keeps working; contact I Need HQ support to extend it.');
   const interval = req.body.interval === 'year' ? 'year' : 'month';
   const seats = Math.min(config.MAX_SEATS, Math.max(config.MIN_SEATS, seatsUsed(req.org), Math.floor(+req.body.seats) || 1));
-  store.tx(() => audit(req, 'billing.checkout_started', '', `${seats} seats, billed ${interval}ly`));
+  store.tx(() => audit(req, 'billing.checkout_started', '', `${seats} seat${seats === 1 ? '' : 's'}, billed ${interval}ly`));
   res.json({ url: await billing.checkoutUrl(req.org, req.user, seats, interval) });
 }));
 app.post('/api/billing/portal', auth, role('owner'), ah(async (req, res) => res.json({ url: await billing.portalUrl(req.org) })));
